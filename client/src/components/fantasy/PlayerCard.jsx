@@ -31,15 +31,20 @@ const captainBadge = (captaincy) => {
   return null
 }
 
-function FixtureBlock({ match, full = false }) {
+function FixtureBlock({ match, full = false, compact = false }) {
+  const venue = match?.venue === 'home' ? 'H' : 'A'
   return (
     <span className={cn('player-fixture-cell', full && 'is-full')}>
       {match?.code ? (
         <>
           <span className="fixture-code">{match.code}</span>
-          <span className={cn('venue-chip', match.venue === 'home' ? 'is-home' : 'is-away')}>
-            {match.venue === 'home' ? 'H' : 'A'}
-          </span>
+          {compact ? (
+            <span className="venue-letter">{venue}</span>
+          ) : (
+            <span className={cn('venue-chip', match.venue === 'home' ? 'is-home' : 'is-away')}>
+              {venue}
+            </span>
+          )}
         </>
       ) : (
         '—'
@@ -118,7 +123,10 @@ export function PlayerCard({
     Number(item?.minutes) === 0 && Number(finalPoints) === 0
 
   // One cell of the bottom block (used for DGW halves and individual match blocks)
-  const renderCell = (match, { full = false, pendingAsFixture = true } = {}) => {
+  const renderCell = (
+    match,
+    { full = false, pendingAsFixture = true, aggregateFallback = false } = {}
+  ) => {
     const status = statusOf(match)
     if (!match) return <TextBlock label="—" full={full} />
     if (DEAD_FIXTURE_STATUSES.has(status)) {
@@ -127,11 +135,13 @@ export function PlayerCard({
     if (status === 'LIVE') return <TextBlock label="LIVE" variant="is-live" full={full} />
     if (status === 'FINISHED') {
       if (!match.breakdownAvailable) {
-        return pendingAsFixture ? (
-          <FixtureBlock match={match} full={full} />
-        ) : (
-          <TextBlock label="—" full={full} />
-        )
+        // A finished match never shows a fixture. While the other DGW match is
+        // still scheduled, the aggregate can only be this match's stats, so the
+        // authoritative final points are the honest display value.
+        if (aggregateFallback && hasFinalPoints) {
+          return <PointsBlock value={finalPoints} full={full} />
+        }
+        return <TextBlock label="—" full={full} />
       }
       if (!(Number(match.minutes) > 0)) return <TextBlock label="—" full={full} />
       if (match.displayPoints === null || match.displayPoints === undefined) {
@@ -139,7 +149,7 @@ export function PlayerCard({
       }
       return <PointsBlock value={match.displayPoints} full={full} />
     }
-    return <FixtureBlock match={match} full={full} />
+    return <FixtureBlock match={match} full={full} compact={pendingAsFixture} />
   }
 
   // Derive bottom block from fixture status + stats row authority
@@ -178,9 +188,19 @@ export function PlayerCard({
         )
       }
       // DGW in progress / upcoming: show both match halves
-      return matches.slice(0, 2).map((m) => (
-        <Fragment key={m.fixtureId}>{renderCell(m, { pendingAsFixture: true })}</Fragment>
-      ))
+      return matches.slice(0, 2).map((m) => {
+        const otherScheduled = matches.some(
+          (other) => other !== m && statusOf(other) === 'SCHEDULED'
+        )
+        return (
+          <Fragment key={m.fixtureId}>
+            {renderCell(m, {
+              pendingAsFixture: true,
+              aggregateFallback: played && otherScheduled,
+            })}
+          </Fragment>
+        )
+      })
     }
 
     // Single fixture
@@ -215,18 +235,25 @@ export function PlayerCard({
           />
         )
       }
-      // Finished fixture but stats row not yet synced -> keep fixture
-      return <FixtureBlock match={m} full />
+      // Finished fixture but stats row not yet synced -> pending, never a
+      // fixture (a fixture means "yet to play").
+      return <TextBlock label="—" full />
     }
 
     // SCHEDULED or upcoming
     return <FixtureBlock match={m} full />
   })()
 
-  const isSplit = isDouble && !allFinished
+  // A subbed-out card replaces its whole bottom block with OUT — the name
+  // plaque stays clean, and the points box is where the state belongs.
+  const showSplit = isDouble && !allFinished && !isSubOut
+  const bottom = isSubOut ? (
+    <TextBlock label="OUT" variant="is-sub-out" full />
+  ) : (
+    resolvedBottom
+  )
   const hasOpp = Boolean(opp?.code)
   const hasStadiumBonus = stadiumBonus !== 0
-  const subChip = isSubOut ? 'OUT' : isSubIn ? 'IN' : null
   const allScheduled =
     matches.length > 0 && matches.every((m) => statusOf(m) === 'SCHEDULED')
 
@@ -284,22 +311,17 @@ export function PlayerCard({
 
       <div className="player-plaque">
         <div className="player-name-wrap">
-          {subChip && (
-            <span className={cn('player-sub-chip', isSubOut ? 'is-out' : 'is-in')}>
-              {subChip}
-            </span>
-          )}
           <strong className="player-name">{item.short || item.name}</strong>
         </div>
 
         <div
           className={cn(
             'player-split-bar',
-            isSplit ? 'is-dgw' : 'is-full',
+            showSplit ? 'is-dgw' : 'is-full',
             hasOpp ? null : 'is-no-fixture'
           )}
         >
-          {resolvedBottom}
+          {bottom}
         </div>
       </div>
     </button>

@@ -300,6 +300,12 @@ export async function syncAllToSupabase(targetGw, teamResults = null) {
         const { error } = await supabase.from('player_gameweek_stats').select('points_breakdown, match_breakdown').limit(1)
         if (!error) hasBreakdownCols = true
       } catch {}
+      if (!hasBreakdownCols) {
+        console.warn(
+          '[6/7] ⚠️ Breakdown columns are missing in Supabase (points_breakdown, match_breakdown). ' +
+            'Per-match splits will NOT be stored. Run the ALTER TABLE migration in server/supabase_schema.sql.'
+        )
+      }
 
       for (const [tName, tData] of teamResults.entries()) {
         teamScoreRows.push({
@@ -343,6 +349,23 @@ export async function syncAllToSupabase(targetGw, teamResults = null) {
           }
 
           playerStatRows.push(row)
+        }
+      }
+
+      // A player who played but has no per-match split is exactly the silent
+      // failure that hid the missing column. Make it loud.
+      if (hasBreakdownCols) {
+        const missingSplit = playerStatRows.filter(
+          (r) => Number(r.minutes) > 0 && (!Array.isArray(r.match_breakdown) || r.match_breakdown.length === 0)
+        )
+        if (missingSplit.length > 0) {
+          console.warn(
+            `[6/7] ⚠️ ${missingSplit.length} player(s) have minutes but no match_breakdown for GW${targetGw}: ` +
+              missingSplit
+                .slice(0, 8)
+                .map((r) => `${r.player_name} (${r.team_name})`)
+                .join(', ')
+          )
         }
       }
 

@@ -52,13 +52,27 @@ function buildStatRows(items, stats = {}) {
   const goals = num(byKey.get('goals')?.value)
   const goalPts = num(byKey.get('goals')?.points)
   if (goals > 0) {
-    push('goals', 'Goals', `${goals} × ${rateOf(goalPts, goals)}`, goalPts)
+    push(
+      'goals',
+      'Goals',
+      <>
+        {goals} <span className="ledger-rate">× {rateOf(goalPts, goals)}</span>
+      </>,
+      goalPts
+    )
   }
 
   const assists = num(byKey.get('assists')?.value)
   const assistPts = num(byKey.get('assists')?.points)
   if (assists > 0) {
-    push('assists', 'Assists', `${assists} × ${rateOf(assistPts, assists)}`, assistPts)
+    push(
+      'assists',
+      'Assists',
+      <>
+        {assists} <span className="ledger-rate">× {rateOf(assistPts, assists)}</span>
+      </>,
+      assistPts
+    )
   }
 
   const cleanSheet = byKey.get('clean_sheet')
@@ -111,6 +125,19 @@ function deriveBreakdown(detail) {
   const bd = detail.pointsBreakdown
   if (bd?.available && Array.isArray(bd.items) && bd.items.length > 0) {
     return { items: bd.items, available: true }
+  }
+
+  // A 0 = 0 "reconciliation" with no inputs is not a reconciliation. A DGW
+  // shell with null minutes, null base points and no breakdown items must stay
+  // pending instead of rendering a fabricated Appearance 0' 0.
+  const missingMinutes =
+    detail.minutes === null || detail.minutes === undefined || detail.minutes === ''
+  const missingBase =
+    detail.basePoints === null || detail.basePoints === undefined || detail.basePoints === ''
+  const hasBreakdownItems =
+    Array.isArray(detail.breakdown) && detail.breakdown.length > 0
+  if (missingMinutes && missingBase && !hasBreakdownItems) {
+    return { items: [], available: false }
   }
 
   const pos = String(detail.position || detail.pos || 'MID').toUpperCase()
@@ -401,24 +428,51 @@ export function PlayerModal({ item, onClose, gw }) {
   const matches = detail?.gameweek?.matches ?? []
   const dgw = Boolean(detail) && (detail.gameweek.isDouble || matches.length === 2)
   const activeMatch = matches[Math.min(tab, Math.max(0, matches.length - 1))]
-  const matchRows = useMemo(() => {
-    if (!activeMatch) return null
+  const matchView = useMemo(() => {
+    if (!activeMatch) return { rows: null, points: null }
+    const statusOf = (m) =>
+      String(m?.result?.status ?? m?.status ?? '').toUpperCase()
+    const activeStatus = statusOf(activeMatch)
+    const otherScheduled = matches.some(
+      (m) => m !== activeMatch && statusOf(m) === 'SCHEDULED'
+    )
+
     let items = activeMatch.breakdown
-    if (!Array.isArray(items) || items.length === 0) {
+    const hasItems = Array.isArray(items) && items.length > 0
+    // While the other DGW match is unplayed, the aggregate row can only be the
+    // finished match's stats — a safe, exact fallback until the per-match split
+    // is published.
+    const useAggregate =
+      !hasItems &&
+      activeStatus === 'FINISHED' &&
+      otherScheduled &&
+      Number(detail?.minutes) > 0
+    const source = useAggregate ? detail : activeMatch
+
+    if (!hasItems && source) {
       const derived = deriveBreakdown({
-        ...activeMatch,
+        ...source,
         position: detail?.position || item?.pos,
       })
       if (derived.available) items = derived.items
     }
-    if (!Array.isArray(items) || items.length === 0) return null
-    return buildStatRows(items, {
-      goals: activeMatch.goals,
-      assists: activeMatch.assists,
-      yellowCards: activeMatch.yellowCards,
-      redCards: activeMatch.redCards,
-    })
-  }, [activeMatch, detail?.position, item?.pos])
+
+    const rows =
+      Array.isArray(items) && items.length > 0
+        ? buildStatRows(items, {
+            goals: source.goals,
+            assists: source.assists,
+            yellowCards: source.yellowCards,
+            redCards: source.redCards,
+          })
+        : null
+    const points = useAggregate
+      ? detail?.gameweek?.totalPoints ?? null
+      : activeMatch.displayPoints ?? null
+    return { rows, points }
+  }, [activeMatch, detail, item?.pos, matches])
+  const matchRows = matchView.rows
+  const matchPoints = matchView.points
   const fixtureMatches = matches.filter(
     (m) => m.opponent?.name && m.opponent.name !== '—'
   )
@@ -520,6 +574,64 @@ export function PlayerModal({ item, onClose, gw }) {
               </div>
             )}
 
+            {dgw && matches.length > 0 && (
+              <div className="modal-dgw">
+                <div className="player-modal-tabs" role="tablist" aria-label="Fixtures">
+                  {matches.map((m, i) => (
+                    <button
+                      key={m.fixtureId}
+                      type="button"
+                      role="tab"
+                      id={`dgw-tab-${i}`}
+                      aria-selected={i === tab}
+                      aria-controls="dgw-panel"
+                      className={cn('player-modal-tab', i === tab && 'active')}
+                      onClick={() => setTab(i)}
+                    >
+                      Match {i + 1}
+                      <span className="tab-opponent">vs {m.opponent?.code || '—'}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div
+                  id="dgw-panel"
+                  role="tabpanel"
+                  aria-labelledby={`dgw-tab-${tab}`}
+                  className="dgw-match-card active"
+                >
+                  {activeMatch ? (
+                    <>
+                      {matchRows ? (
+                        <div className="points-ledger">
+                          {matchRows.map((r) => (
+                            <LedgerRow key={r.key} row={r} />
+                          ))}
+                          <div className="points-ledger-row is-total">
+                            <span className="ledger-label">Match points</span>
+                            <span className="ledger-value" />
+                            <b className="ledger-points">{matchPoints ?? '—'}</b>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="modal-note">Match breakdown pending</p>
+                      )}
+
+                      {matchRows &&
+                        (Number(detail.multiplier) === 2 ||
+                          Number(detail.stadiumBonus) !== 0) && (
+                          <p className="modal-note">
+                            Includes stadium bonus and captain multiplier.
+                          </p>
+                        )}
+                    </>
+                  ) : (
+                    <p className="modal-note">Not available</p>
+                  )}
+                </div>
+              </div>
+            )}
+
             {!yetToPlay && (
               <section aria-labelledby="ledger-heading">
                 <h3 id="ledger-heading" className="modal-section-title">
@@ -559,90 +671,6 @@ export function PlayerModal({ item, onClose, gw }) {
               </div>
             </section>
 
-            {dgw && (
-              <section aria-labelledby="dgw-heading">
-                <h3 id="dgw-heading" className="modal-section-title">
-                  Double gameweek
-                </h3>
-
-                <div className="player-modal-tabs" role="tablist" aria-label="Fixtures">
-                  {matches.map((m, i) => (
-                    <button
-                      key={m.fixtureId}
-                      type="button"
-                      role="tab"
-                      id={`dgw-tab-${i}`}
-                      aria-selected={i === tab}
-                      aria-controls="dgw-panel"
-                      className={cn('player-modal-tab', i === tab && 'active')}
-                      onClick={() => setTab(i)}
-                    >
-                      Match {i + 1}
-                      <span className="tab-opponent">
-                        vs {m.opponent?.code || '—'}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
-                <div
-                  id="dgw-panel"
-                  role="tabpanel"
-                  aria-labelledby={`dgw-tab-${tab}`}
-                  className="dgw-match-card active"
-                >
-                  {activeMatch ? (
-                    <>
-                      <div className="dgw-match-head">
-                        <span>
-                          {activeMatch.venue === 'home' ? 'Home' : 'Away'} vs{' '}
-                          {activeMatch.opponent?.name || '—'}
-                        </span>
-                        <b className="numeric">
-                          {hasScore(activeMatch.result)
-                            ? `${activeMatch.result.home}–${activeMatch.result.away}`
-                            : activeMatch.result?.status || '—'}
-                        </b>
-                      </div>
-
-                      {matchRows ? (
-                        <div className="points-ledger">
-                          {matchRows.map((r) => (
-                            <LedgerRow key={r.key} row={r} />
-                          ))}
-                          <div className="points-ledger-row is-total">
-                            <span className="ledger-label">Match points</span>
-                            <span className="ledger-value" />
-                            <b className="ledger-points">
-                              {activeMatch.displayPoints ?? '—'}
-                            </b>
-                          </div>
-                        </div>
-                      ) : (
-                        <p className="modal-note">Match breakdown pending</p>
-                      )}
-
-                      {matchRows &&
-                        (Number(detail.multiplier) === 2 || Number(detail.stadiumBonus) !== 0) && (
-                          <p className="modal-note">
-                            Includes stadium bonus and captain multiplier.
-                          </p>
-                        )}
-                    </>
-                  ) : (
-                    <p className="modal-note">Not available</p>
-                  )}
-                </div>
-
-                <div className="dgw-cumulative">
-                  <span>GW {week} cumulative</span>
-                  <b className="numeric">
-                    {detail.gameweek.totalPoints ?? '—'}
-                    {detail.gameweek.totalPoints !== null ? ' pts' : ''}
-                  </b>
-                </div>
-              </section>
-            )}
           </>
         )}
       </div>

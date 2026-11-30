@@ -14,11 +14,14 @@ const gwPoints = (team, gw) => {
 }
 
 /**
- * Rank in both modes. The Overall↔Gameweek toggle re-sorts two columns that
- * usually produce a similar order (season_total is a cumulative sum of the
- * weekly scores), so it looked like a broken control. The movement delta between
- * the two ranks is the information the user actually wanted, so it is now
- * rendered explicitly.
+ * Rank in both modes, plus week-over-week movement.
+ *
+ * The arrow must mean "where this team sat last week vs where it sits now", not
+ * a same-week comparison of two different tables. Overall movement compares the
+ * current overall rank with the rank implied by each team's total before this
+ * gameweek (`total − gwPoints(team, gw)`); gameweek movement compares this
+ * week's GW rank with last week's. GW1 has no previous week, so every arrow is
+ * the neutral "–" state.
  */
 function useRanks(teams, gw) {
   return useMemo(() => {
@@ -26,19 +29,40 @@ function useRanks(teams, gw) {
     const weekly = [...teams].sort((a, b) => gwPoints(b, gw) - gwPoints(a, gw))
     const overallRank = new Map(overall.map((t, i) => [t.name, i + 1]))
     const weeklyRank = new Map(weekly.map((t, i) => [t.name, i + 1]))
+
+    const hasPrev = gw > 1
+    const prevOverallRank = new Map()
+    const prevWeeklyRank = new Map()
+    if (hasPrev) {
+      const prevOverall = [...teams].sort(
+        (a, b) =>
+          b.total - gwPoints(b, gw) - (a.total - gwPoints(a, gw))
+      )
+      const prevWeekly = [...teams].sort(
+        (a, b) => gwPoints(b, gw - 1) - gwPoints(a, gw - 1)
+      )
+      prevOverall.forEach((t, i) => prevOverallRank.set(t.name, i + 1))
+      prevWeekly.forEach((t, i) => prevWeeklyRank.set(t.name, i + 1))
+    }
+
+    // Positive = climbed (previous rank number was higher than the current one).
+    const movementFor = (currentRank, previousRank) =>
+      new Map(
+        teams.map((t) => {
+          if (!hasPrev) return [t.name, 0]
+          const current = currentRank.get(t.name) ?? 0
+          const previous = previousRank.get(t.name) ?? 0
+          return [t.name, previous - current]
+        })
+      )
+
     return {
       overall,
       weekly,
       overallRank,
       weeklyRank,
-      // Positive = climbed (weekly rank is better/lower than overall rank).
-      movement: new Map(
-        teams.map((t) => {
-          const o = overallRank.get(t.name) ?? 0
-          const w = weeklyRank.get(t.name) ?? 0
-          return [t.name, o - w]
-        })
-      ),
+      movementOverall: movementFor(overallRank, prevOverallRank),
+      movementWeekly: movementFor(weeklyRank, prevWeeklyRank),
     }
   }, [teams, gw])
 }
@@ -71,7 +95,11 @@ export function Leaderboard({ teams, latestGw, gw }) {
 
   const week = gw ?? latestGw ?? 1
 
-  const { overall, weekly, overallRank, weeklyRank, movement } = useRanks(teams, week)
+  const { overall, weekly, overallRank, weeklyRank, movementOverall, movementWeekly } = useRanks(
+    teams,
+    week
+  )
+  const movement = mode === 'overall' ? movementOverall : movementWeekly
   const q = query.trim().toLowerCase()
 
   const matches = (t) =>

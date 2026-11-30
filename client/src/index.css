@@ -259,6 +259,13 @@
   overflow: hidden;
 }
 
+/* Splash is a vertical checklist: crest, title, steps, progress. The access
+   screen keeps its single-card layout from the shared rule above. */
+.splash {
+  flex-direction: column;
+  gap: 20px;
+}
+
 .app-shell {
   padding-bottom: 84px;
   overflow-x: hidden;
@@ -4688,7 +4695,9 @@ h3 {
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(24px, 1fr);
   align-items: stretch;
-  border-top: 2.5px solid var(--ff-ink);
+  /* The plaque's own 2.5px border already frames the card; a second top rule
+     here only eats the 20px strip. */
+  border-top: 0;
   box-sizing: border-box;
 }
 
@@ -4703,7 +4712,7 @@ h3 {
 }
 
 .player-split-bar.is-dgw> :first-child {
-  border-right: 2px solid var(--ff-ink);
+  border-right: 1px solid var(--ff-ink);
 }
 
 .player-split-bar.is-dgw .player-fixture-cell {
@@ -4761,6 +4770,14 @@ h3 {
   color: var(--ff-ink);
 }
 
+/* DGW halves drop the bordered venue chip for a plain letter: it saves the
+   horizontal space the two 28px-wide halves need. */
+.venue-letter {
+  font: 900 7px/1 var(--font-heading);
+  line-height: 1;
+  text-transform: uppercase;
+}
+
 .player-points-cell {
   background: var(--ff-ink);
   color: #ffffff;
@@ -4802,6 +4819,13 @@ h3 {
   background: #c9c3d4 !important;
   color: #4a4356 !important;
   font-size: 11px;
+}
+
+.player-points-cell.is-sub-out {
+  background: #c4152b !important;
+  color: #ffffff !important;
+  font-size: 9px;
+  letter-spacing: .05em;
 }
 
 .player-points-value {
@@ -5172,8 +5196,10 @@ h3 {
 
 .points-ledger-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 10px;
+  /* Fixed value track keeps 90', 1 × 5 and 2 × 3 in one aligned column close
+     to the labels instead of floating at the far right. */
+  grid-template-columns: minmax(0, 1fr) 64px 42px;
+  gap: 8px;
   align-items: center;
   min-height: 32px;
   padding: 0 8px;
@@ -5191,6 +5217,13 @@ h3 {
   font-weight: 800;
 }
 
+.ledger-rate {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 600;
+  opacity: .75;
+}
+
 .ledger-points {
   min-width: 42px;
   color: var(--primary-text);
@@ -5204,7 +5237,6 @@ h3 {
 
 .points-ledger-row.is-total {
   margin-top: 4px;
-  border-top: 2px solid var(--border);
   border-bottom: 0;
   font-weight: 900;
 }
@@ -5319,6 +5351,7 @@ h3 {
 }
 
 .dgw-match-card {
+  margin-top: 8px;
   padding: 12px;
   border: 2px solid var(--border);
   border-radius: 12px;
