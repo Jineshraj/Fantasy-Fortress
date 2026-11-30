@@ -65,35 +65,74 @@ export function parseLineupDeterministic(rawText) {
     }
 
     // Section headers
-    if (cleanLine.toUpperCase().includes('STARTER') || cleanLine.toUpperCase().includes('LINEUP')) {
+    const upperClean = cleanLine.toUpperCase()
+    if (
+      upperClean.includes('STARTER') ||
+      upperClean.includes('LINEUP') ||
+      upperClean.includes('GOALKEEPER') ||
+      upperClean.includes('DEFENDER') ||
+      upperClean.includes('MIDFIELDER') ||
+      upperClean.includes('FORWARD')
+    ) {
       inStarters = true
       inBench = false
       continue
     }
 
-    if (cleanLine.toUpperCase().includes('SUB') || cleanLine.toUpperCase().includes('BENCH')) {
+    if (upperClean.includes('SUB') || upperClean.includes('BENCH')) {
       inStarters = false
       inBench = true
       continue
     }
 
+    // Skip metadata, hashtags, and system headers
+    if (
+      cleanLine.startsWith('#') ||
+      upperClean.includes('GW :') ||
+      upperClean.includes('GW:') ||
+      upperClean.includes('GAMEWEEK') ||
+      upperClean.includes('FORMATION') ||
+      upperClean.includes('STADIUM') ||
+      upperClean.includes('TEAM NAME') ||
+      upperClean.includes('FANTASY FORTRESS')
+    ) {
+      continue
+    }
+
     // Extract player from line
-    // e.g. "GK: Brice Samba", "DEF: Dávid Hancko (C)", "1. Pierre Kalulu"
+    // e.g. "GK: Brice Samba", "DEF: Dávid Hancko (C)", "▪️ Lamine Yamal ©️", "1. Pierre Kalulu"
     let playerMatch = cleanLine.replace(/^(GK|DEF|MID|FWD|GKP|DF|MF|FW|\d+\.|\d+\))\s*:\s*/i, '').trim()
     playerMatch = playerMatch.replace(/^(\d+\.|\d+\))\s*/, '').trim()
+    playerMatch = playerMatch.replace(/^[▪️▫️•\-\*\s]+/, '').trim()
 
     if (!playerMatch) continue
 
-    // Detect Captain (C) or Vice (VC)
+    // Detect Captain (C), (captain), ©️, ©, Ⓒ, 👑
     let isCap = false
     let isVc = false
-    if (/\((c|captain)\)/i.test(playerMatch) || /\b(c|captain)\b$/i.test(playerMatch)) {
+    if (
+      /[(\[](c|captain)[)\]]/i.test(playerMatch) ||
+      /\b(c|captain)\b$/i.test(playerMatch) ||
+      /[©️©Ⓒ👑]/.test(playerMatch)
+    ) {
       isCap = true
-      playerMatch = playerMatch.replace(/\s*\((c|captain)\)/i, '').replace(/\s+\b(c|captain)\b$/i, '').trim()
+      playerMatch = playerMatch
+        .replace(/\s*[(\[](c|captain)[)\]]/i, '')
+        .replace(/\s+\b(c|captain)\b$/i, '')
+        .replace(/\s*[©️©Ⓒ👑]\s*/g, ' ')
+        .trim()
     }
-    if (/\((vc|v|vice|vice captain)\)/i.test(playerMatch) || /\b(vc|v)\b$/i.test(playerMatch)) {
+    if (
+      /[(\[](vc|v|vice|vice captain)[)\]]/i.test(playerMatch) ||
+      /\b(vc|v)\b$/i.test(playerMatch) ||
+      /[⚔️🥈]/.test(playerMatch)
+    ) {
       isVc = true
-      playerMatch = playerMatch.replace(/\s*\((vc|v|vice|vice captain)\)/i, '').replace(/\s+\b(vc|v)\b$/i, '').trim()
+      playerMatch = playerMatch
+        .replace(/\s*[(\[](vc|v|vice|vice captain)[)\]]/i, '')
+        .replace(/\s+\b(vc|v)\b$/i, '')
+        .replace(/\s*[⚔️🥈]\s*/g, ' ')
+        .trim()
     }
 
     // Ignore placeholder words

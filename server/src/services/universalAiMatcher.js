@@ -48,7 +48,7 @@ INSTRUCTIONS:
 1. Cleanly identify the team name.
 2. For every starter and bench player in the user's message, find their EXACT match from the OFFICIAL SQUAD list above.
 3. Automatically resolve nicknames, abbreviations, and informal names (e.g. "Cucu" -> "Marc Cucurella", "CDK" -> "Charles De Ketelaere", "Kvara" -> "Khvicha Kvaratskhelia", "Le Paul" -> "Estéban Lepaul", "Cubarsi VC" -> "Pau Cubarsí").
-4. Identify who is labeled Captain (C) and Vice-Captain (VC / V).
+4. Identify who is labeled Captain (e.g. C, (C), [C], ©️, ©, Ⓒ, 👑, captain) and Vice-Captain (e.g. VC, (VC), [VC], V, (V), ⚔️, 🥈, vice captain).
 5. Output ONLY the player's full name from the OFFICIAL SQUAD list (do NOT append '(GK)', '(DEF)', '(MID)', '(FOR)' or any position tag to the name).
 6. A player can NEVER appear in both 'starters' and 'bench'. Ensure each player appears at most once across the entire lineup.
 7. Starters MUST contain exactly 1 Goalkeeper (GK). Ensure the player designated as GK in the user's message is matched to their official Goalkeeper counterpart in the squad.

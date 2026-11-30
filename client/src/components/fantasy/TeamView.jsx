@@ -93,6 +93,25 @@ export function TeamView({ team, gw, latestGw, onGwChange }) {
     return `${def}-${mid}-${fwd}`
   }, [starters])
 
+  // The ticker becomes the stadium line only when the synced team row actually
+  // carries a stadium and a non-zero bonus. Otherwise it stays decorative.
+  const stadiumName = totals?.stadiumName ?? null
+  const stadiumBonus = Number(totals?.stadiumBonus) || 0
+  const stadiumLabel = totals?.stadiumLabel ?? null
+  const hasStadium = Boolean(stadiumName && stadiumBonus !== 0)
+  const stadiumReason = stadiumLabel
+    ? String(stadiumLabel).replace(/\s*[+−-]\s*\d+\s*$/, '').trim()
+    : ''
+  const stadiumText = hasStadium
+    ? [
+        stadiumName.toUpperCase(),
+        `STADIUM ${stadiumBonus > 0 ? '+' : ''}${stadiumBonus}`,
+        stadiumReason.toUpperCase(),
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : null
+
   return (
     <section className="page-section team-page">
       {/* Breadcrumb row: Back follows history, or the table on a direct link */}
@@ -173,7 +192,7 @@ export function TeamView({ team, gw, latestGw, onGwChange }) {
             </strong>
 
             <span className="pillar-status-line">
-              {totals.playedCount}/{totals.startingSlots} Played
+              {totals.playedCount}/{totals.startingSlots} Played · {formation}
               {yetToPlayCount > 0 ? ` · ${yetToPlayCount} Yet to play` : statusText ? ` · ${statusText}` : ''}
             </span>
           </div>
@@ -227,9 +246,11 @@ export function TeamView({ team, gw, latestGw, onGwChange }) {
 
       {state.status === 'ready' && view === 'pitch' && (
         <>
-          <div className="pitch-ticker-tape" aria-hidden="true">
+          <div className="pitch-ticker-tape" aria-hidden={hasStadium ? undefined : 'true'}>
             <span className="ticker-text">
-              {`/// ${team?.name?.toUpperCase() || 'MY TEAM'} /// ${formation} FORMATION /// ${team?.name?.toUpperCase() || 'MY TEAM'} /// ${formation} FORMATION ///`}
+              {stadiumText
+                ? `🏟 ${stadiumText}`
+                : `/// ${team?.name?.toUpperCase() || 'MY TEAM'} /// ${formation} FORMATION /// ${team?.name?.toUpperCase() || 'MY TEAM'} /// ${formation} FORMATION ///`}
             </span>
           </div>
 

@@ -221,12 +221,81 @@ export async function fetchStandings() {
 
 // ---------- players master (club + headshot id) ----------
 
+// Provider names are frequently abbreviated or reordered ("Kroupi" vs
+// "Eli Junior Kroupi", "M. Sels" vs "Matz Sels"). Normalize the same way the
+// server matcher does so the client photo lookup can fall back to it.
+const stripAccents = (value) =>
+  String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+
+const normalizePlayerName = (value) =>
+  stripAccents(value)
+    .toLowerCase()
+    .replace(/[.'’`-]/g, ' ')
+    .replace(/\b(jr|sr|ii|iii|iv)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+const surnameOf = (value) => {
+  const parts = normalizePlayerName(value).split(' ').filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : ''
+}
+
+const playerIndexes = new WeakMap()
+
+const indexPlayersMap = (playersMap) => {
+  let index = playerIndexes.get(playersMap)
+  if (index) return index
+  const byNormalized = new Map()
+  const bySurname = new Map()
+  playersMap.forEach((meta, name) => {
+    const normalized = normalizePlayerName(name)
+    if (normalized && !byNormalized.has(normalized)) byNormalized.set(normalized, meta)
+    const surname = surnameOf(name)
+    if (surname) {
+      if (!bySurname.has(surname)) bySurname.set(surname, [])
+      bySurname.get(surname).push(meta)
+    }
+  })
+  index = { byNormalized, bySurname }
+  playerIndexes.set(playersMap, index)
+  return index
+}
+
+/**
+ * Photo metadata for a player name. Exact match first; then a normalized match;
+ * then a unique surname / mononym match. This only affects the displayed
+ * headshot — points and totals always come from the stats row.
+ */
+export const getPlayerMeta = (playersMap, name) => {
+  if (!playersMap || !name) return {}
+  const exact = playersMap.get(name)
+  if (exact) return exact
+  const { byNormalized, bySurname } = indexPlayersMap(playersMap)
+  const normalized = normalizePlayerName(name)
+  const direct = byNormalized.get(normalized)
+  if (direct) return direct
+  const surname = surnameOf(name)
+  const candidates = bySurname.get(surname) || []
+  if (candidates.length === 1) return candidates[0]
+  if (candidates.length > 1) {
+    const tokens = normalized.split(' ').filter(Boolean)
+    const best = candidates.find((meta) => {
+      const metaName = normalizePlayerName(meta.name)
+      return tokens.every((token) => metaName.split(' ').includes(token))
+    })
+    if (best) return best
+  }
+  return {}
+}
+
 export async function fetchPlayersMap() {
   if (cache.players) return cache.players
   const rows = await loadAll('players', 'name,club,position,api_football_id')
   const map = new Map()
   rows.forEach((r) => {
-    if (r?.name) map.set(r.name, { club: r.club || '', apiId: r.api_football_id || null })
+    if (r?.name) {
+      map.set(r.name, { name: r.name, club: r.club || '', apiId: r.api_football_id || null })
+    }
   })
   cache.players = map
   return map
@@ -303,7 +372,7 @@ async function fetchTeamScores() {
   if (teamScoresPromise) return teamScoresPromise
   teamScoresPromise = loadAll(
     'gameweek_team_scores',
-    'team_name,gameweek,total_points,stadium_bonus,captain_name,effective_captain_name',
+    'team_name,gameweek,total_points,stadium_name,stadium_bonus,stadium_result_label,captain_name,effective_captain_name',
     { column: 'gameweek' }
   )
     .then((rows) => {
@@ -492,7 +561,7 @@ const buildFixtureMatches = (fixtureList, matchBreakdown, options) => {
 }
 
 const toCard = (row, playersMap, seasonTotal, ctx, opponentOf, breakdownByPlayer) => {
-  const meta = playersMap.get(row.player_name) || {}
+  const meta = getPlayerMeta(playersMap, row.player_name)
   const club = meta.club || ''
   const role = row.role
   const isEffectiveStarter = Boolean(row.is_effective_starter)
@@ -601,6 +670,14 @@ export async function fetchTeamSquad(teamName, gw) {
     }
   }
 
+  // Stadium line comes from the same `gameweek_team_scores` row the captaincy
+  // lookup already uses. A gameweek with no synced row keeps these null/0 and
+  // the view falls back to the plain ticker — never an invented stadium.
+  const teamScoreRow =
+    (captaincy.scores || []).find(
+      (r) => r.team_name === teamName && Number(r.gameweek) === Number(gw)
+    ) || null
+
   const totals = {
     gw: effectiveStarters.reduce((s, p) => s + p.points, 0),
     prevGw,
@@ -609,6 +686,9 @@ export async function fetchTeamSquad(teamName, gw) {
     playedCount: starters.filter((p) => p.minutes > 0 || p.points > 0).length,
     effectivePlayerCount: effectiveStarters.length,
     startingSlots: starters.length,
+    stadiumName: teamScoreRow?.stadium_name ?? null,
+    stadiumBonus: Number(teamScoreRow?.stadium_bonus) || 0,
+    stadiumLabel: teamScoreRow?.stadium_result_label ?? null,
   }
 
   return { starters, bench, effectiveStarters, totals }
@@ -726,7 +806,7 @@ export async function fetchPlayerDetail(playerName, teamName, gw) {
       }
     : baseRow
 
-  const meta = playersMap.get(playerName) || {}
+  const meta = getPlayerMeta(playersMap, playerName)
   const club = meta.club || ''
   const ctx = captaincyContextFor(captaincy.scores, captaincy.lineups, teamName, gw)
   const opponentOf = opponentLookup(fixtures, gw)
@@ -887,6 +967,9 @@ export async function fetchPlayerDetail(playerName, teamName, gw) {
     cleanSheet: Boolean(row.clean_sheet),
     yellowCards: row.yellow_cards ?? 0,
     redCards: row.red_cards ?? 0,
+    ownGoals: row.own_goals ?? 0,
+    penaltySave: row.penalty_save ?? 0,
+    penaltyMiss: row.penalty_miss ?? 0,
     basePoints: row.base_points ?? null,
     stadiumBonus: row.stadium_bonus ?? 0,
     multiplier: row.multiplier ?? 1,
@@ -925,7 +1008,7 @@ export async function fetchStatLeaders(gw, limit = 10) {
   })
   return [...byPlayer.entries()]
     .map(([name, agg]) => {
-      const meta = playersMap.get(name) || {}
+      const meta = getPlayerMeta(playersMap, name)
       const club = meta.club || ''
       return {
         name,
@@ -1033,7 +1116,7 @@ export async function fetchFixtureOwnership(fixture, gw) {
   const seen = new Set()
   for (const r of rows) {
     if (r.gameweek !== gw) continue
-    const meta = playersMap.get(r.player_name) || {}
+    const meta = getPlayerMeta(playersMap, r.player_name)
     const club = meta.club || ''
     const side = isSameClub(club, fixture.homeName)
       ? 'home'
