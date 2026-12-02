@@ -153,12 +153,23 @@ export function parseLineupDeterministic(rawText) {
   }
 
   if (starters.length >= 7) {
+    const resolvedTeam = team_name || 'Unknown'
+    const captainDefaulted = !captain
+    const viceDefaulted = !vice_captain
+    if (captainDefaulted) {
+      console.warn(`[AI Extractor] ⚠️ No (C) marker detected in deterministic fallback for "${resolvedTeam}"; defaulting to ${starters[0] || 'none'}.`)
+    }
+    if (viceDefaulted) {
+      console.warn(`[AI Extractor] ⚠️ No (VC) marker detected in deterministic fallback for "${resolvedTeam}"; defaulting to ${starters[1] || 'none'}.`)
+    }
     return {
-      team_name: team_name || 'Unknown',
+      team_name: resolvedTeam,
       starters,
       captain: captain || starters[0] || '',
       vice_captain: vice_captain || starters[1] || '',
       bench,
+      captainDefaulted,
+      viceDefaulted,
     }
   }
 

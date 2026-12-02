@@ -448,20 +448,20 @@ export function validateAndMatchRoster(extractedLineup, officialTeamSquad = []) 
   if (!isPlaceholder(captain)) {
     matchedCaptain = findBestMatch(captain)?.name || null
   }
-  if (!matchedCaptain) {
-    console.warn(`[RosterValidator] ⚠️ Captain defaulted to ${firstStarterName} for "${extractedLineup.team_name}" (raw captain="${captain || ''}").`)
-    warnings.push(`Captain marker missing/unmatched ("${captain || 'none'}") — defaulted to ${firstStarterName}. Please confirm.`)
-    matchedCaptain = firstStarterName
+  if (extractedLineup.captainDefaulted || !matchedCaptain) {
+    if (!matchedCaptain) matchedCaptain = firstStarterName
+    console.warn(`[RosterValidator] ⚠️ Captain defaulted to ${matchedCaptain} for "${extractedLineup.team_name}" (raw captain="${extractedLineup.captainDefaulted ? 'missing marker' : (captain || '')}").`)
+    warnings.push(`Captain marker missing/unmatched ("${extractedLineup.captainDefaulted ? 'none' : (captain || 'none')}") — defaulted to ${matchedCaptain}. Please confirm.`)
   }
 
   let matchedVice = null
   if (!isPlaceholder(vice_captain)) {
     matchedVice = findBestMatch(vice_captain)?.name || null
   }
-  if (!matchedVice) {
-    console.warn(`[RosterValidator] ⚠️ Vice-captain defaulted to ${secondStarterName} for "${extractedLineup.team_name}" (raw vice="${vice_captain || ''}").`)
-    warnings.push(`Vice-captain marker missing/unmatched ("${vice_captain || 'none'}") — defaulted to ${secondStarterName}. Please confirm.`)
-    matchedVice = secondStarterName
+  if (extractedLineup.viceDefaulted || !matchedVice) {
+    if (!matchedVice) matchedVice = secondStarterName
+    console.warn(`[RosterValidator] ⚠️ Vice-captain defaulted to ${matchedVice} for "${extractedLineup.team_name}" (raw vice="${extractedLineup.viceDefaulted ? 'missing marker' : (vice_captain || '')}").`)
+    warnings.push(`Vice-captain marker missing/unmatched ("${extractedLineup.viceDefaulted ? 'none' : (vice_captain || 'none')}") — defaulted to ${matchedVice}. Please confirm.`)
   }
 
   return {

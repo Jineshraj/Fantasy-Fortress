@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { isSameClub, normalizeName, resolvePlayerDetails } from '../src/services/rosterValidator.js'
+import { isSameClub, normalizeName, resolvePlayerDetails, validateAndMatchRoster } from '../src/services/rosterValidator.js'
+import { parseLineupDeterministic } from '../src/services/aiExtractor.js'
 import { resolveExactTabName } from '../src/services/sheetsService.js'
 import { lookupPlayerInMap, applyLineupChangeStandingsGuard } from '../src/services/scoringEngine.js'
 import { resolveH2HFixtureOutcome } from '../src/services/h2hScoringService.js'
@@ -173,4 +174,48 @@ test('§19 L-04: resolvePlayerDetails records minutes in diagCollector on tier 7
   assert.equal(res.resolvedBy, 'tier7_live_fallback')
   assert.equal(diag.length, 1)
   assert.equal(diag[0].minutes, 75)
+})
+
+test('§18 H-06: deterministic parser flags missing captain/vice markers and surfaces warning without rejecting', () => {
+  const raw = [
+    'Team Name: Aguilas Dorados',
+    'Goalkeepers',
+    'Bart Verbruggen',
+    'Defenders',
+    'Gianluca Mancini',
+    'Romain Perraud',
+    'David Hancko',
+    'Midfielders',
+    'Lamine Yamal',
+    'Bradley Barcola',
+    'Said El Mala',
+    'Enzo Fernandez',
+    'Forwards',
+    'Anastasios Douvikas',
+    'Phillip Tietz',
+    'Folarin Balogun',
+  ].join('\n')
+
+  const parsed = parseLineupDeterministic(raw)
+  assert.ok(parsed)
+  assert.equal(parsed.captainDefaulted, true)
+  assert.equal(parsed.viceDefaulted, true)
+
+  const squad = [
+    { name: 'Bart Verbruggen', pos: 'GKP' },
+    { name: 'Gianluca Mancini', pos: 'DEF' },
+    { name: 'Romain Perraud', pos: 'DEF' },
+    { name: 'David Hancko', pos: 'DEF' },
+    { name: 'Lamine Yamal', pos: 'MID' },
+    { name: 'Bradley Barcola', pos: 'MID' },
+    { name: 'Said El Mala', pos: 'MID' },
+    { name: 'Enzo Fernandez', pos: 'MID' },
+    { name: 'Anastasios Douvikas', pos: 'FWD' },
+    { name: 'Phillip Tietz', pos: 'FWD' },
+    { name: 'Folarin Balogun', pos: 'FWD' },
+  ]
+  const validated = validateAndMatchRoster(parsed, squad)
+  assert.equal(validated.starters.length, 11)
+  assert.ok(validated.warnings.some((w) => w.includes('Captain marker missing/unmatched')))
+  assert.ok(validated.warnings.some((w) => w.includes('Vice-captain marker missing/unmatched')))
 })
