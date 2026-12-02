@@ -58,6 +58,7 @@ test('§4 H-01: isSameClub separates rival clubs and rejects empty clubs', () =>
   assert.equal(isSameClub('Manchester City', 'Man City'), true)
   assert.equal(isSameClub('Borussia Dortmund', 'BVB'), true)
   assert.equal(isSameClub('Paris Saint-Germain', 'PSG'), true)
+  assert.equal(isSameClub('Racing Santander', 'Real Racing Club'), true)
 })
 
 test('§5 H-02 & §11 M-03: escapeSheetValue and validateTabName neutralize injection', () => {

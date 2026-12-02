@@ -499,6 +499,7 @@ export const CLUB_ALIASES = {
   'West Ham United': ['West Ham', 'WHU'],
   'Newcastle United': ['Newcastle', 'NUFC'],
   'Athletic Bilbao': ['Athletic Club', 'Bilbao'],
+  'Racing Santander': ['Real Racing Club', 'Racing', 'Racing Club', 'R. Racing Club'],
 }
 
 /**
