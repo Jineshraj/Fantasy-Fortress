@@ -4,6 +4,7 @@ import { getGoogleAuth } from '../lib/auth.js'
 import { normalizeName, getSimilarityScore } from './rosterValidator.js'
 import { SIMILARITY_THRESHOLDS } from '../lib/constants.js'
 import { getActiveGameweek } from './sheetsService.js'
+import { escapeSheetRows } from '../lib/sheetUtils.js'
 
 // Official 16 Team Stadium Ownership & Real-World Home Club Mapping
 export const TEAM_STADIUM_MAP = {
@@ -216,10 +217,8 @@ export async function syncStadiumPoints(targetGw) {
 
         if (homeScore === null || awayScore === null) {
           console.warn(`[Stadium] Match ${fHome} vs ${fAway}: score data incomplete (home=${f[8]}, away=${f[9]}). Treating as 0 pts.`)
-        }
-
-        if (fStatus === 'FINISHED' || fStatus === 'AET' || fStatus === 'PEN') {
-          const { pts } = getStadiumPointsForMatch(homeScore ?? 0, awayScore ?? 0)
+        } else if (fStatus === 'FINISHED' || fStatus === 'AET' || fStatus === 'PEN') {
+          const { pts } = getStadiumPointsForMatch(homeScore, awayScore)
           totalStadiumPts += pts
         } else if (fStatus === 'POSTPONED' || fStatus === 'SUSPENDED') {
         } else if (fStatus === 'AWARDED') {
@@ -287,9 +286,10 @@ export async function syncStadiumPoints(targetGw) {
       }
     }
     if (allUpdates.length > 0) {
+      const safeUpdates = allUpdates.map((u) => ({ ...u, values: escapeSheetRows(u.values) }))
       await sheets.spreadsheets.values.batchUpdate({
         spreadsheetId,
-        requestBody: { valueInputOption: 'USER_ENTERED', data: allUpdates },
+        requestBody: { valueInputOption: 'USER_ENTERED', data: safeUpdates },
       })
       console.log(`[Stadium] Wrote ${ptsUpdates.length} pts changes + ${homeUpdates.length} home_club changes.`)
     }

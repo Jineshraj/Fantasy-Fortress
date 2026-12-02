@@ -1,8 +1,27 @@
 import 'dotenv/config'
 import { google } from 'googleapis'
 import { getGoogleAuth } from '../lib/auth.js'
+import { getSpreadsheetId, escapeSheetRows, validateTabName } from '../lib/sheetUtils.js'
+import { pipelineMutex } from '../lib/mutex.js'
 
-const spreadsheetId = process.env.GOOGLE_SHEET_ID || '1smqnbGD0chXTYLRepUrmiQePc5zuMdQu4AFaASZZRcU'
+let backupTabVerified = false
+
+async function ensureBackupTabExists(sheets, spreadsheetId, tabName) {
+  if (backupTabVerified) return
+  try {
+    const meta = await sheets.spreadsheets.get({ spreadsheetId, fields: 'sheets.properties.title' })
+    const titles = new Set((meta.data.sheets || []).map((s) => s.properties?.title))
+    if (!titles.has(tabName)) {
+      await sheets.spreadsheets.batchUpdate({
+        spreadsheetId,
+        requestBody: { requests: [{ addSheet: { properties: { title: tabName } } }] },
+      })
+    }
+    backupTabVerified = true
+  } catch (e) {
+    console.warn(`[Google Sheets] Could not ensure backup tab '${tabName}':`, e.message)
+  }
+}
 
 export const REAL_16_TABS = [
   'Aguilas Dorados',
@@ -28,6 +47,7 @@ export const REAL_16_TABS = [
  */
 export async function getActiveGameweek() {
   try {
+    const spreadsheetId = getSpreadsheetId()
     const auth = getGoogleAuth()
     const sheets = google.sheets({ version: 'v4', auth })
     const res = await sheets.spreadsheets.values.get({
@@ -54,8 +74,9 @@ export async function getActiveGameweek() {
  * Finds the exact matching Google Sheet tab name for any team string
  */
 export function resolveExactTabName(inputName) {
-  if (!inputName) return 'Choakers FC'
+  if (!inputName || typeof inputName !== 'string') return null
   const cleanInput = inputName.toLowerCase().replace(/[^a-z0-9]/g, '')
+  if (!cleanInput) return null
 
   // Specific keyword mappings
   if (cleanInput.includes('choker') || cleanInput.includes('choaker')) return 'Choakers FC'
@@ -82,7 +103,7 @@ export function resolveExactTabName(inputName) {
     }
   }
 
-  return inputName
+  return null
 }
 
 /**
@@ -90,6 +111,7 @@ export function resolveExactTabName(inputName) {
  */
 export async function fetchSubmittedTeamsFromSheet(gameweek) {
   try {
+    const spreadsheetId = getSpreadsheetId()
     const auth = getGoogleAuth()
     const sheets = google.sheets({ version: 'v4', auth })
     const targetGw = String(gameweek || 1)
@@ -122,13 +144,19 @@ export async function fetchSubmittedTeamsFromSheet(gameweek) {
  */
 export async function fetchTeamSquadFromSheet(teamName) {
   try {
+    const spreadsheetId = getSpreadsheetId()
     const auth = getGoogleAuth()
     const sheets = google.sheets({ version: 'v4', auth })
     const exactTab = resolveExactTabName(teamName)
+    if (!exactTab) {
+      console.warn(`[Google Sheets] Cannot load squad: unknown team '${teamName}'.`)
+      return []
+    }
+    const safeTab = validateTabName(exactTab)
 
     const response = await sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `'${exactTab}'!A1:E30`,
+      range: `'${safeTab}'!A1:E30`,
     })
 
     const rows = response.data.values || []
@@ -181,90 +209,110 @@ export async function fetchTeamSquadFromSheet(teamName) {
  * Guarantees exactly 15 rows exist per team per gameweek (0 duplicate rows).
  */
 export async function upsertLineupToSheet(lineupData) {
-  const auth = getGoogleAuth()
-  const sheets = google.sheets({ version: 'v4', auth })
-  const range = 'Lineup_Rosters!A:H'
+  return pipelineMutex.runExclusive(async () => {
+    const spreadsheetId = getSpreadsheetId()
+    const auth = getGoogleAuth()
+    const sheets = google.sheets({ version: 'v4', auth })
+    const range = 'Lineup_Rosters!A:H'
 
-  const { gameweek, team_name, starters = [], captain, vice_captain, bench = [] } = lineupData
-  const exactTeamName = resolveExactTabName(team_name)
-  const targetGw = String(gameweek || 1)
-  const timestamp = new Date().toISOString()
+    const { gameweek, team_name, starters = [], captain, vice_captain, bench = [] } = lineupData
+    const exactTeamName = resolveExactTabName(team_name)
+    if (!exactTeamName || !REAL_16_TABS.includes(exactTeamName)) {
+      throw new Error(`Unknown team '${team_name}': refusing to write lineup without a valid franchise.`)
+    }
+    const targetGw = String(gameweek || 1)
+    const timestamp = new Date().toISOString()
 
-  // 1. Build the 15 formatted player rows
-  const newPlayerRows = []
+    // 1. Build the 15 formatted player rows
+    const newPlayerRows = []
 
-  starters.forEach((player) => {
-    const isCap = typeof player === 'string' ? player === captain : player.name === captain
-    const isVice = typeof player === 'string' ? player === vice_captain : player.name === vice_captain
-    const name = typeof player === 'string' ? player : player.name
-    const pos = typeof player === 'object' ? player.pos || 'MID' : 'MID'
+    starters.forEach((player) => {
+      const isCap = typeof player === 'string' ? player === captain : player.name === captain
+      const isVice = typeof player === 'string' ? player === vice_captain : player.name === vice_captain
+      const name = typeof player === 'string' ? player : player.name
+      const pos = typeof player === 'object' ? player.pos || 'MID' : 'MID'
 
-    newPlayerRows.push([
-      targetGw,
-      exactTeamName,
-      name,
-      pos,
-      'STARTER',
-      isCap ? 'TRUE' : 'FALSE',
-      isVice ? 'TRUE' : 'FALSE',
-      timestamp,
-    ])
+      newPlayerRows.push([
+        targetGw,
+        exactTeamName,
+        name,
+        pos,
+        'STARTER',
+        isCap ? 'TRUE' : 'FALSE',
+        isVice ? 'TRUE' : 'FALSE',
+        timestamp,
+      ])
+    })
+
+    bench.forEach((player, idx) => {
+      const name = typeof player === 'string' ? player : player.name
+      const pos = typeof player === 'object' ? player.pos || 'MID' : 'MID'
+
+      newPlayerRows.push([
+        targetGw,
+        exactTeamName,
+        name,
+        pos,
+        `BENCH_${idx + 1}`,
+        'FALSE',
+        'FALSE',
+        timestamp,
+      ])
+    })
+
+    // 2. Fetch all existing rows in Lineup_Rosters to check for duplicates
+    const existingSheet = await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range,
+    })
+
+    const allRows = existingSheet.data.values || []
+
+    // Backup existing Lineup_Rosters before mutation (C-03 atomicity/safety guard)
+    if (allRows.length > 0) {
+      await ensureBackupTabExists(sheets, spreadsheetId, 'Lineup_Rosters_Backup')
+      await sheets.spreadsheets.values
+        .update({
+          spreadsheetId,
+          range: "'Lineup_Rosters_Backup'!A1",
+          valueInputOption: 'USER_ENTERED',
+          requestBody: { values: escapeSheetRows(allRows) },
+        })
+        .catch((err) => console.warn('[Lineup Backup Warning]', err.message))
+    }
+
+    // Header row
+    const header =
+      allRows.length > 0
+        ? allRows[0]
+        : ['gw', 'team_name', 'player_name', 'position', 'role', 'is_captain', 'is_vice', 'submitted_at']
+
+    // Filter out any existing rows belonging to this (targetGw, exactTeamName)
+    const otherTeamsRows = allRows.slice(1).filter((row) => {
+      const rowGw = String(row[0] || '').trim()
+      const rowTeam = resolveExactTabName(String(row[1] || '').trim())
+      return !(rowGw === targetGw && rowTeam && rowTeam.toLowerCase() === exactTeamName.toLowerCase())
+    })
+
+    // Combine: Header + Other Teams + Updated Team's 15 rows
+    const finalSheetRows = escapeSheetRows([header, ...otherTeamsRows, ...newPlayerRows])
+
+    // Pad trailing blank rows when shrinking so a single atomic update replaces the
+    // full range without needing an intermediate values.clear() call.
+    while (finalSheetRows.length < allRows.length) {
+      finalSheetRows.push(['', '', '', '', '', '', '', ''])
+    }
+
+    const response = await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: 'Lineup_Rosters!A1',
+      valueInputOption: 'USER_ENTERED',
+      requestBody: {
+        values: finalSheetRows,
+      },
+    })
+
+    console.log(`[Google Sheets UPSERT] Successfully saved ${newPlayerRows.length} clean rows for ${exactTeamName} (GW${targetGw})!`)
+    return response.data
   })
-
-  bench.forEach((player, idx) => {
-    const name = typeof player === 'string' ? player : player.name
-    const pos = typeof player === 'object' ? player.pos || 'MID' : 'MID'
-
-    newPlayerRows.push([
-      targetGw,
-      exactTeamName,
-      name,
-      pos,
-      `BENCH_${idx + 1}`,
-      'FALSE',
-      'FALSE',
-      timestamp,
-    ])
-  })
-
-  // 2. Fetch all existing rows in Lineup_Rosters to check for duplicates
-  const existingSheet = await sheets.spreadsheets.values.get({
-    spreadsheetId,
-    range,
-  })
-
-  const allRows = existingSheet.data.values || []
-  
-  // Header row
-  const header = allRows.length > 0 ? allRows[0] : [
-    'gw', 'team_name', 'player_name', 'position', 'role', 'is_captain', 'is_vice', 'submitted_at'
-  ]
-
-  // Filter out any existing rows belonging to this (targetGw, exactTeamName)
-  const otherTeamsRows = allRows.slice(1).filter((row) => {
-    const rowGw = String(row[0] || '').trim()
-    const rowTeam = resolveExactTabName(String(row[1] || '').trim())
-    return !(rowGw === targetGw && rowTeam.toLowerCase() === exactTeamName.toLowerCase())
-  })
-
-  // Combine: Header + Other Teams + Updated Team's 15 rows
-  const finalSheetRows = [header, ...otherTeamsRows, ...newPlayerRows]
-
-  // 3. Clear and rewrite cleanly to guarantee ZERO duplicate rows
-  await sheets.spreadsheets.values.clear({
-    spreadsheetId,
-    range: 'Lineup_Rosters!A:H',
-  })
-
-  const response = await sheets.spreadsheets.values.update({
-    spreadsheetId,
-    range: 'Lineup_Rosters!A1',
-    valueInputOption: 'USER_ENTERED',
-    requestBody: {
-      values: finalSheetRows,
-    },
-  })
-
-  console.log(`[Google Sheets UPSERT] Successfully saved ${newPlayerRows.length} clean rows for ${exactTeamName} (GW${targetGw})!`)
-  return response.data
 }

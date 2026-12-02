@@ -8,6 +8,7 @@ import { getCanonicalClubName } from './fixtureService.js'
 // The rule table lives in scoringRules.js so the dashboard's approved points,
 // the drift checker, and the persisted itemized ledger can never disagree.
 import { buildPointsBreakdownItems, calculatePlayerPoints } from './scoringRules.js'
+import { escapeSheetRows } from '../lib/sheetUtils.js'
 
 export { buildPointsBreakdownItems, calculatePlayerPoints }
 
@@ -754,7 +755,7 @@ export async function syncSofaScoreStaging(targetGw) {
     range: 'SofaScore_Staging!A1',
     valueInputOption: 'USER_ENTERED',
     requestBody: {
-      values: [header, ...finalData],
+      values: escapeSheetRows([header, ...finalData]),
     },
   })
 

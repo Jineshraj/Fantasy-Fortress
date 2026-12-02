@@ -4,6 +4,7 @@ import { getGoogleAuth } from '../lib/auth.js'
 import { fetchTop5FixturesByDate } from './apiFootballSyncService.js'
 import { normalizeName, getSimilarityScore, cleanClubName, isSameClub, CLUB_ALIASES } from './rosterValidator.js'
 import { SIMILARITY_THRESHOLDS } from '../lib/constants.js'
+import { escapeSheetRows } from '../lib/sheetUtils.js'
 
 const spreadsheetId = process.env.GOOGLE_SHEET_ID
 const apiKey = process.env.RAPIDAPI_KEY
@@ -471,18 +472,18 @@ export async function upsertFixturesToSheet(newFixtures = [], apiFootballMatches
     ]),
   ]
 
-  // Clear and update sheet cleanly
-  await sheets.spreadsheets.values.clear({
-    spreadsheetId,
-    range: 'Fixture_Staging!A:J',
-  })
+  const safeFinalRows = escapeSheetRows(finalRows)
+  while (safeFinalRows.length < existingRows.length) {
+    safeFinalRows.push(['', '', '', '', '', '', '', '', '', ''])
+  }
 
+  // Single atomic merge-write — no values.clear needed
   await sheets.spreadsheets.values.update({
     spreadsheetId,
     range: 'Fixture_Staging!A1',
     valueInputOption: 'USER_ENTERED',
     requestBody: {
-      values: finalRows,
+      values: safeFinalRows,
     },
   })
 

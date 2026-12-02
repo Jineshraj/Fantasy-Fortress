@@ -89,16 +89,15 @@ export function normalizeName(str) {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, '')
-    .trim()
-    // Non-ASCII letter substitutions that NFD doesn't decompose.
-    // Handles Turkish (Marmoush, Çalhanoğlu), German (Straßburg),
-    // Danish/Norwegian (Sørloth), Croatian (Đurić), Polish (Lewandowski ł→l).
+    // Non-ASCII letter substitutions that NFD doesn't decompose must run BEFORE
+    // stripping non-alphanumeric characters (otherwise ø/ß/đ/ł/ı are deleted).
     .replace(/ı/g, 'i')
     .replace(/ß/g, 'ss')
     .replace(/ø/g, 'o')
     .replace(/đ/g, 'd')
     .replace(/ł/g, 'l')
+    .replace(/[^a-z0-9\s]/g, '')
+    .trim()
 }
 
 export function cleanPlayerNameInput(str) {
@@ -441,15 +440,29 @@ export function validateAndMatchRoster(extractedLineup, officialTeamSquad = []) 
     warnings.push(formationCheck.error)
   }
 
-  // 5. Match Captain & Vice-Captain safely
+  // 5. Match Captain & Vice-Captain safely (H-06: warn loudly on fallback, do not reject)
   const firstStarterName = finalStarters[0]?.name || 'Captain'
   const secondStarterName = finalStarters[1]?.name || firstStarterName
 
-  const validCap = !isPlaceholder(captain) ? captain : firstStarterName
-  const validVice = !isPlaceholder(vice_captain) ? vice_captain : secondStarterName
+  let matchedCaptain = null
+  if (!isPlaceholder(captain)) {
+    matchedCaptain = findBestMatch(captain)?.name || null
+  }
+  if (!matchedCaptain) {
+    console.warn(`[RosterValidator] ⚠️ Captain defaulted to ${firstStarterName} for "${extractedLineup.team_name}" (raw captain="${captain || ''}").`)
+    warnings.push(`Captain marker missing/unmatched ("${captain || 'none'}") — defaulted to ${firstStarterName}. Please confirm.`)
+    matchedCaptain = firstStarterName
+  }
 
-  const matchedCaptain = findBestMatch(validCap)?.name || firstStarterName
-  const matchedVice = findBestMatch(validVice)?.name || secondStarterName
+  let matchedVice = null
+  if (!isPlaceholder(vice_captain)) {
+    matchedVice = findBestMatch(vice_captain)?.name || null
+  }
+  if (!matchedVice) {
+    console.warn(`[RosterValidator] ⚠️ Vice-captain defaulted to ${secondStarterName} for "${extractedLineup.team_name}" (raw vice="${vice_captain || ''}").`)
+    warnings.push(`Vice-captain marker missing/unmatched ("${vice_captain || 'none'}") — defaulted to ${secondStarterName}. Please confirm.`)
+    matchedVice = secondStarterName
+  }
 
   return {
     ...extractedLineup,
@@ -492,11 +505,52 @@ export const CLUB_ALIASES = {
  * Compares two club names taking into account aliases, root tokens, and fuzzy similarity.
  */
 export function isSameClub(clubA, clubB) {
-  if (!clubA || !clubB) return true
+  if (!clubA || !clubB) return false
   const normA = normalizeName(clubA)
   const normB = normalizeName(clubB)
+  if (!normA || !normB) return false
   if (normA === normB) return true
-  if (normA.includes(normB) || normB.includes(normA)) return true
+
+  // Explicit rival-pair negative guards (must run before substring/fuzzy checks)
+  const hasWord = (s, w) => new RegExp(`\\b${w}\\b`).test(s)
+  const isManCity = (s) => (s.includes('manchester') || hasWord(s, 'man')) && s.includes('city') || hasWord(s, 'mcfc')
+  const isManUtd = (s) => (s.includes('manchester') || hasWord(s, 'man')) && (s.includes('united') || hasWord(s, 'utd')) || hasWord(s, 'mufc')
+  if ((isManCity(normA) && isManUtd(normB)) || (isManUtd(normA) && isManCity(normB))) return false
+
+  const isDortmund = (s) => s.includes('dortmund') || hasWord(s, 'bvb')
+  const isGladbach = (s) => s.includes('gladbach') || s.includes('monchengladbach') || hasWord(s, 'bmg')
+  if ((isDortmund(normA) && isGladbach(normB)) || (isGladbach(normA) && isDortmund(normB))) return false
+
+  const isInter = (s) => hasWord(s, 'inter') || s.includes('internazionale')
+  const isAcMilan = (s) => s.includes('milan') && !isInter(s)
+  if ((isInter(normA) && isAcMilan(normB)) || (isAcMilan(normA) && isInter(normB))) return false
+
+  const isAtletico = (s) => s.includes('atletico') || hasWord(s, 'atm')
+  const isAthletic = (s) => s.includes('athletic') && !isAtletico(s)
+  if ((isAtletico(normA) && isAthletic(normB)) || (isAthletic(normA) && isAtletico(normB))) return false
+
+  if ((hasWord(normA, 'roma') && hasWord(normB, 'lazio')) || (hasWord(normA, 'lazio') && hasWord(normB, 'roma'))) return false
+
+  const isPsg = (s) => s.includes('saintgermain') || s.includes('saint germain') || hasWord(s, 'psg') || s.includes('paris sg')
+  const isParisFc = (s) => hasWord(s, 'paris') && !isPsg(s)
+  if ((isPsg(normA) && isParisFc(normB)) || (isParisFc(normA) && isPsg(normB))) return false
+
+  const isLyon = (s) => s.includes('lyon')
+  const isMarseille = (s) => s.includes('marseille')
+  if ((isLyon(normA) && isMarseille(normB)) || (isMarseille(normA) && isLyon(normB))) return false
+
+  const isSociedad = (s) => s.includes('sociedad')
+  const isBetis = (s) => s.includes('betis')
+  const isRealMadrid = (s) => hasWord(s, 'madrid') && s.includes('real')
+  if (
+    (isSociedad(normA) && (isBetis(normB) || isRealMadrid(normB))) ||
+    (isBetis(normA) && (isSociedad(normB) || isRealMadrid(normB))) ||
+    (isRealMadrid(normA) && (isSociedad(normB) || isBetis(normB)))
+  ) return false
+
+  const isBayern = (s) => s.includes('bayern')
+  const isLeverkusen = (s) => s.includes('leverkusen')
+  if ((isBayern(normA) && isLeverkusen(normB)) || (isLeverkusen(normA) && isBayern(normB))) return false
 
   for (const [canonical, aliases] of Object.entries(CLUB_ALIASES)) {
     const normCanonical = normalizeName(canonical)
@@ -504,10 +558,15 @@ export function isSameClub(clubA, clubB) {
     if (allNames.includes(normA) && allNames.includes(normB)) return true
   }
 
-  const stopWords = new Set(['fc', 'cf', 'afc', 'bc', 'calcio', 'sco', 'rc', 'club', 'de', 'stade', 'real', 'rcd', 'ssc', 'ac', 'as', 'us', 'ud', 'cd', 'ca', 'aj', 'estac', 'la', 'coruna', 'saint', 'germain', 'hotspur'])
-  const tokenA = normA.split(/\s+/).filter(t => t.length > 2 && !stopWords.has(t))[0] || normA
-  const tokenB = normB.split(/\s+/).filter(t => t.length > 2 && !stopWords.has(t))[0] || normB
-  if (tokenA === tokenB) return true
+  if (normA.includes(normB) || normB.includes(normA)) return true
+
+  const stopWords = new Set(['fc', 'cf', 'afc', 'bc', 'calcio', 'sco', 'rc', 'club', 'de', 'stade', 'real', 'rcd', 'ssc', 'ac', 'as', 'us', 'ud', 'cd', 'ca', 'aj', 'estac', 'la', 'coruna', 'hotspur'])
+  const tokensA = normA.split(/\s+/).filter(t => t.length > 2 && !stopWords.has(t))
+  const tokensB = normB.split(/\s+/).filter(t => t.length > 2 && !stopWords.has(t))
+  if (tokensA.length > 0 && tokensA.length === tokensB.length) {
+    const setB = new Set(tokensB)
+    if (tokensA.every((t) => setB.has(t))) return true
+  }
 
   return getSimilarityScore(normA, normB) >= 0.55
 }
@@ -545,12 +604,13 @@ export function resolvePlayerDetails(
   playerAliasMap = new Map(),
   diagCollector = null
 ) {
-  let rawName, opts
+  let rawName, opts, minutes = 0
   if (typeof arg1 === 'object' && arg1 !== null && !Array.isArray(arg1)) {
     opts = arg1
     rawName = opts.rawName
     clubName = opts.clubName || ''
     livePos = opts.livePos || ''
+    minutes = Number(opts.minutes || 0)
     playerPositionMap = opts.playerPositionMap || new Map()
     playerClubMap = opts.playerClubMap || new Map()
     afIdToPosMap = opts.afIdToPosMap || new Map()
@@ -688,7 +748,7 @@ export function resolvePlayerDetails(
     else if (p === 'F' || p === 'FWD' || p === 'A' || p === 'ATT' || p === 'ST') fallback = 'FWD'
 
     if (diagCollector && rawName) {
-      diagCollector.push({ rawName, clubName, livePos, fallback })
+      diagCollector.push({ rawName, clubName, livePos, fallback, minutes })
     }
     return { pos: fallback, canonicalName: rawName, resolvedBy: 'tier7_live_fallback' }
   }

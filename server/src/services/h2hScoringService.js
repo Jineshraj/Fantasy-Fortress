@@ -27,6 +27,7 @@ import { getGoogleAuth } from '../lib/auth.js'
 import { normalizeName } from './rosterValidator.js'
 import { resolveExactTabName } from './sheetsService.js'
 import { getGwColumnRange } from './scoringEngine.js'
+import { getSpreadsheetId, escapeSheetRows, validateTabName } from '../lib/sheetUtils.js'
 
 let _sheets = null
 function getSheets() {
@@ -36,7 +37,16 @@ function getSheets() {
   }
   return _sheets
 }
-const getSsId = () => process.env.GOOGLE_SHEET_ID
+const getSsId = () => getSpreadsheetId()
+
+export function resolveH2HFixtureOutcome(dataA, dataB, homeTeam, awayTeam) {
+  if (!dataA?.hasData || !dataB?.hasData) return null
+  const scoreA = dataA.h2hScore
+  const scoreB = dataB.h2hScore
+  if (scoreA === undefined || scoreA === null || scoreB === undefined || scoreB === null) return null
+  const winner = scoreA > scoreB ? homeTeam : scoreA < scoreB ? awayTeam : 'DRAW'
+  return { scoreA, scoreB, winner }
+}
 
 export const H2H_GWS = [3, 4, 6, 7, 9, 10, 12, 13, 14, 16, 17, 18, 19, 20]
 
@@ -59,7 +69,10 @@ export const groupBTeams = [
  */
 export async function getTeamH2HScores(targetGw) {
   const allTeams = [...groupATeams, ...groupBTeams]
-  const ranges = allTeams.map((team) => `'${resolveExactTabName(team)}'!${getGwColumnRange(targetGw)}`)
+  const ranges = allTeams.map((team) => {
+    const resolved = validateTabName(resolveExactTabName(team) || team)
+    return `'${resolved}'!${getGwColumnRange(targetGw)}`
+  })
 
   const res = await getSheets().spreadsheets.values.batchGet({
     spreadsheetId: getSsId(),
@@ -294,11 +307,14 @@ export async function syncH2HForGw(targetGw, { dryRun = false } = {}) {
   for (const m of gwFixtures) {
     const dataA = teamScores.get(m.homeTeam)
     const dataB = teamScores.get(m.awayTeam)
+    const outcome = resolveH2HFixtureOutcome(dataA, dataB, m.homeTeam, m.awayTeam)
 
-    const scoreA = dataA?.h2hScore ?? 0
-    const scoreB = dataB?.h2hScore ?? 0
+    if (!outcome) {
+      console.log(`  [Grp ${m.group}] ${m.homeTeam} vs ${m.awayTeam} → SKIPPED (score data not published yet)`)
+      continue
+    }
 
-    const winner = scoreA > scoreB ? m.homeTeam : scoreA < scoreB ? m.awayTeam : 'DRAW'
+    const { scoreA, scoreB, winner } = outcome
     allMatchResults.push({
       ...m,
       scoreA,
@@ -314,15 +330,15 @@ export async function syncH2HForGw(targetGw, { dryRun = false } = {}) {
     // Update Home Score (Col O), Away Score (Col Q), and Winner (Col S)
     updates.push({
       range: `H2H_League!O${m.sheetRow}`,
-      values: [[String(scoreA)]],
+      values: escapeSheetRows([[String(scoreA)]]),
     })
     updates.push({
       range: `H2H_League!Q${m.sheetRow}`,
-      values: [[String(scoreB)]],
+      values: escapeSheetRows([[String(scoreB)]]),
     })
     updates.push({
       range: `H2H_League!S${m.sheetRow}`,
-      values: [[winner]],
+      values: escapeSheetRows([[winner]]),
     })
   }
 
@@ -459,9 +475,10 @@ export async function recalculateH2HStandings({ dryRun = false } = {}) {
   })
 
   if (updateData.length > 0) {
+    const safeData = updateData.map((u) => ({ ...u, values: escapeSheetRows(u.values) }))
     await getSheets().spreadsheets.values.batchUpdate({
       spreadsheetId: getSsId(),
-      requestBody: { valueInputOption: 'USER_ENTERED', data: updateData },
+      requestBody: { valueInputOption: 'USER_ENTERED', data: safeData },
     })
   }
 
@@ -523,7 +540,7 @@ export async function generateH2HKnockoutBracket({ dryRun = false } = {}) {
     spreadsheetId: getSsId(),
     range: 'H2H_League!A27:G35',
     valueInputOption: 'USER_ENTERED',
-    requestBody: { values: playoffRows },
+    requestBody: { values: escapeSheetRows(playoffRows) },
   })
 
   console.log('[H2H Knockout] ✅ Seeded Quarter-Finals, Semi-Finals, and Final into Playoff bracket (Rows 27-35)')

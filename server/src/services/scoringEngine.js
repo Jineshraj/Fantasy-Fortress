@@ -7,11 +7,87 @@ import { SIMILARITY_THRESHOLDS } from '../lib/constants.js'
 import { resolveExactTabName, getActiveGameweek } from './sheetsService.js'
 import { syncStadiumPoints, matchHomeClub, TEAM_STADIUM_MAP } from './stadiumService.js'
 import { buildPointsBreakdown, buildMatchBreakdown } from './scoringRules.js'
+import { getSpreadsheetId, escapeSheetRows } from '../lib/sheetUtils.js'
 
 // Re-export TEAM_STADIUM_MAP for backwards-compatibility
 export { TEAM_STADIUM_MAP }
 
-const spreadsheetId = process.env.GOOGLE_SHEET_ID || '1smqnbGD0chXTYLRepUrmiQePc5zuMdQu4AFaASZZRcU'
+/**
+ * Lookup player in a Map keyed by either "team_player" (composite) or plain
+ * normalized name. Plain keys can collide across teams (e.g. "pedro porro" vs
+ * "joao pedro"), so plain-key fallback when `teamName` is provided is ONLY
+ * permitted when `allowPlainFallback` is true (GW1 SofaScore_Staging path).
+ */
+export function lookupPlayerInMap(map, rawName, teamName, resolveCanonicalFn, { allowPlainFallback = false } = {}) {
+  if (!map || !rawName) return undefined
+  const canon = resolveCanonicalFn ? resolveCanonicalFn(rawName) : { canonical: rawName, club: '' }
+  const candidates = [normalizeName(rawName), normalizeName(canon.canonical)]
+  // 1) Team-scoped composite key for each candidate
+  if (teamName) {
+    const t = teamName.toLowerCase()
+    for (const c of candidates) {
+      const k = `${t}_${c}`
+      if (map.has(k)) return map.get(k)
+    }
+  }
+  // 2) Plain normalized-name key — only when NO team name was supplied, OR
+  //    when explicitly allowed (GW1 branch, where map has plain keys only).
+  if (!teamName || allowPlainFallback) {
+    for (const c of candidates) {
+      if (map.has(c)) return map.get(c)
+    }
+  }
+  // 3) Fuzzy match across TEAM-SCOPED keys only, restricted to this team.
+  const normTeam = teamName ? teamName.toLowerCase() : null
+  let best = undefined
+  let bestScore = 0
+  for (const [key, val] of map.entries()) {
+    let keyPlayer
+    let candidateTeam = null
+    if (key.includes('_')) {
+      const parts = key.split('_')
+      candidateTeam = parts[0]
+      keyPlayer = parts.slice(1).join('_')
+    } else {
+      continue
+    }
+    if (normTeam && candidateTeam && candidateTeam !== normTeam) continue
+    if (keyPlayer === candidates[0] || keyPlayer === candidates[1]) return val
+    let sim = 0
+    for (const c of candidates) {
+      const s = getSimilarityScore(c, keyPlayer)
+      if (s > sim) sim = s
+    }
+    if (sim > bestScore && sim >= SIMILARITY_THRESHOLDS.DASHBOARD_FUZZY) {
+      best = val
+      bestScore = sim
+    }
+  }
+  return best
+}
+
+/**
+ * D49 guard helper: preserves the previous Standings row in-place for any team
+ * whose lineup changed since last publish, without dropping or shifting rows.
+ */
+export function applyLineupChangeStandingsGuard(standingsRows, backupRows, lineupChangedTeams = []) {
+  if (!Array.isArray(lineupChangedTeams) || lineupChangedTeams.length === 0) {
+    return standingsRows
+  }
+  const changedSet = new Set(lineupChangedTeams.map((t) => String(t || '').trim().toLowerCase()))
+  const backupByTeam = new Map()
+  for (const r of (backupRows || []).slice(1)) {
+    const tName = String(r?.[1] || '').trim().toLowerCase()
+    if (tName) backupByTeam.set(tName, r)
+  }
+  return standingsRows.map((row) => {
+    const tName = String(row?.[1] || '').trim().toLowerCase()
+    if (changedSet.has(tName) && backupByTeam.has(tName)) {
+      return backupByTeam.get(tName)
+    }
+    return row
+  })
+}
 
 // D49: Simple deterministic hash for lineup fingerprinting
 function simpleHash(str) {
@@ -105,6 +181,7 @@ export async function calculateAndSyncTeamScores(targetGw) {
   console.log(`🏆 RUNNING 16-TEAM FANTASY SCORING ENGINE FOR GW${targetGw}`)
   console.log('===========================================================')
 
+  const spreadsheetId = getSpreadsheetId()
   const auth = getGoogleAuth()
   const sheets = google.sheets({ version: 'v4', auth })
 
@@ -179,9 +256,24 @@ export async function calculateAndSyncTeamScores(targetGw) {
     console.log('\n[2/5] Checking "Comparison_Dashboard" Verification Gate for GW' + targetGw + '...')
     const dashRes = await sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: 'Comparison_Dashboard!A2:I',
+      range: 'Comparison_Dashboard!A2:J',
     })
-    const dashRows = dashRes.data.values || []
+    const allDashRows = dashRes.data.values || []
+
+    // H-08: Verify Comparison_Dashboard actually holds data for targetGw (Col J = last_updated_gw)
+    const dashboardGws = new Set(
+      allDashRows.map((r) => String(r[9] || '').trim()).filter(Boolean)
+    )
+    if (dashboardGws.size > 0 && !dashboardGws.has(String(targetGw))) {
+      throw new Error(
+        `Comparison_Dashboard holds GW${Array.from(dashboardGws).join(',')} instead of GW${targetGw} — run sync for GW${targetGw} first.`
+      )
+    }
+
+    const dashRows = allDashRows.filter((r) => {
+      const rowGw = String(r[9] || '').trim()
+      return !rowGw || rowGw === String(targetGw)
+    })
 
     // Check for any unapproved players (missing final_approved_pts in Column H)
     const pendingRows = dashRows.filter((r) => {
@@ -336,60 +428,9 @@ export async function calculateAndSyncTeamScores(targetGw) {
     return { canonical: lineupName, club: '', rawName: lineupName }
   }
 
-  // Helper: lookup player in a Map keyed by either "team_player" (composite)
-  // or normalized name. The lookup is keyed on the canonical name from the
-  // mapping (so "Gabriel" can find a dashboard row keyed on "Gabriel
-  // Magalhães"). Composite keys are team-scoped to avoid cross-team collisions.
-  // Plain normalized-name keys can be ambiguous across teams (e.g. "pedro porro"
-  // vs "joao pedro") so we only fuzzy-match TEAM-SCOPED keys (those with "_").
-  function lookupPlayerInMap(map, rawName, teamName) {
-    if (!map || !rawName) return undefined
-    const canon = resolveCanonical(rawName)
-    const candidates = [normalizeName(rawName), normalizeName(canon.canonical)]
-    // 1) Team-scoped composite key for each candidate
-    if (teamName) {
-      const t = teamName.toLowerCase()
-      for (const c of candidates) {
-        const k = `${t}_${c}`
-        if (map.has(k)) return map.get(k)
-      }
-    }
-    // 2) Plain normalized-name key — only use if NO team name was supplied
-    //    (otherwise plain keys are ambiguous and may collide across teams)
-    if (!teamName) {
-      for (const c of candidates) {
-        if (map.has(c)) return map.get(c)
-      }
-    }
-    // 3) Fuzzy match across TEAM-SCOPED keys only, restricted to this team.
-    //    (fixes cases like "Javi Rueda" → "Javier Rueda", "Gabriel" → "Gabriel Magalhães").
-    //    NEVER fuzzy-match against plain (non-team-scoped) keys because they
-    //    can collide: e.g., Pedro Porro (Aguilas) wrongly matched to João Pedro
-    //    (Aztec Blinders) with 0.88 similarity.
-    const normTeam = teamName ? teamName.toLowerCase() : null
-    let best = undefined
-    let bestScore = 0
-    for (const [key, val] of map.entries()) {
-      let keyPlayer, candidateTeam = null
-      if (key.includes('_')) {
-        const parts = key.split('_')
-        candidateTeam = parts[0]
-        keyPlayer = parts.slice(1).join('_')
-      } else {
-        continue // Skip plain keys — they're team-ambiguous
-      }
-      if (normTeam && candidateTeam && candidateTeam !== normTeam) continue
-      if (keyPlayer === candidates[0] || keyPlayer === candidates[1]) return val
-      // Fuzzy match against ALL candidates (raw name AND canonical name)
-      let sim = 0
-      for (const c of candidates) {
-        const s = getSimilarityScore(c, keyPlayer)
-        if (s > sim) sim = s
-      }
-      if (sim > bestScore && sim >= SIMILARITY_THRESHOLDS.DASHBOARD_FUZZY) { best = val; bestScore = sim }
-    }
-    return best
-  }
+  const allowGw1PlainFallback = Number(targetGw) === 1
+  const lookupPlayer = (map, rawName, teamName) =>
+    lookupPlayerInMap(map, rawName, teamName, resolveCanonical, { allowPlainFallback: allowGw1PlainFallback })
 
   // ── Per-fixture records for `match_breakdown` (uiux-improvements.md §3.1) ──
   // Staging is already one row per (player, match); the aggregate maps below
@@ -725,17 +766,25 @@ export async function calculateAndSyncTeamScores(targetGw) {
     let starters = players.filter((p) => p.role === 'STARTER')
     let bench = players.filter((p) => p.role.startsWith('BENCH')).sort((a, b) => a.role.localeCompare(b.role))
 
-    // Find Captain and Vice
-    let captain = players.find((p) => p.is_captain) || starters[0]
-    let vice = players.find((p) => p.is_vice) || starters[1]
+    // Find Captain and Vice (H-06: warn loudly on fallback rather than silently promoting)
+    const explicitCap = players.find((p) => p.is_captain)
+    const explicitVice = players.find((p) => p.is_vice)
+    if (!explicitCap) {
+      console.warn(`[Captaincy Warning] ⚠️ No explicit captain found for ${teamName} (GW${targetGw}); defaulting to ${starters[0]?.player_name || 'none'}.`)
+    }
+    if (!explicitVice) {
+      console.warn(`[Captaincy Warning] ⚠️ No explicit vice-captain found for ${teamName} (GW${targetGw}); defaulting to ${starters[1]?.player_name || 'none'}.`)
+    }
+    let captain = explicitCap || starters[0]
+    let vice = explicitVice || starters[1]
 
     // Canonical name resolution via Player_ID_Mappings.
     // captainDetail.club is critical for the matchFinished check; we need it
     // even if the player has zero staging rows. Use the mapping's club as a
     // fallback when neither dashboard nor staging rows are present.
     const captainCanon = resolveCanonical(captain.player_name)
-    const captainPData = lookupPlayerInMap(playerPointsMap, captain.player_name, teamName) || { pts: 0, club: captainCanon.club }
-    const captainDetail = lookupPlayerInMap(playerStatsDetailMap, captain.player_name, teamName) || { minutes: 0, club: captainPData.club }
+    const captainPData = lookupPlayer(playerPointsMap, captain.player_name, teamName) || { pts: 0, club: captainCanon.club }
+    const captainDetail = lookupPlayer(playerStatsDetailMap, captain.player_name, teamName) || { minutes: 0, club: captainPData.club }
     // "Played" check: trust the dashboard's final_approved_pts (it's the
     // manually verified score), with staging minutes/stats as fallback.
     const captainPlayed = (captainPData.pts || 0) > 0
@@ -754,8 +803,8 @@ export async function calculateAndSyncTeamScores(targetGw) {
     // Smart Captain 2x Resolution (D93): Promote vice-captain ONLY if vice actually played
     let effectiveCaptainName = captain.player_name
     const viceCanon = resolveCanonical(vice.player_name)
-    const vicePData = lookupPlayerInMap(playerPointsMap, vice.player_name, teamName) || { pts: 0, club: viceCanon.club }
-    const viceDetail = lookupPlayerInMap(playerStatsDetailMap, vice.player_name, teamName) || { minutes: 0, club: vicePData.club }
+    const vicePData = lookupPlayer(playerPointsMap, vice.player_name, teamName) || { pts: 0, club: viceCanon.club }
+    const viceDetail = lookupPlayer(playerStatsDetailMap, vice.player_name, teamName) || { minutes: 0, club: vicePData.club }
     const vicePlayed = (vicePData.pts || 0) > 0
       || viceDetail.minutes > 0
       || (viceDetail.goals || 0) > 0
@@ -778,8 +827,8 @@ export async function calculateAndSyncTeamScores(targetGw) {
 
     for (const starter of starters) {
       const canon = resolveCanonical(starter.player_name)
-      const pData = lookupPlayerInMap(playerPointsMap, starter.player_name, teamName) || { pts: 0, club: canon.club }
-      const detail = lookupPlayerInMap(playerStatsDetailMap, starter.player_name, teamName) || { minutes: 0, club: pData.club }
+      const pData = lookupPlayer(playerPointsMap, starter.player_name, teamName) || { pts: 0, club: canon.club }
+      const detail = lookupPlayer(playerStatsDetailMap, starter.player_name, teamName) || { minutes: 0, club: pData.club }
       // "Played" check:
       //   - If the player has dashboard final_approved_pts > 0, trust it
       //     (the user manually approved the score, so the player played).
@@ -849,8 +898,8 @@ export async function calculateAndSyncTeamScores(targetGw) {
     const benchPlayedSet = new Set()
     for (const bPlayer of bench) {
       const bCanon = resolveCanonical(bPlayer.player_name)
-      const bPData = lookupPlayerInMap(playerPointsMap, bPlayer.player_name, teamName) || { pts: 0, club: bCanon.club }
-      const bDetail = lookupPlayerInMap(playerStatsDetailMap, bPlayer.player_name, teamName) || { minutes: 0, club: bPData.club }
+      const bPData = lookupPlayer(playerPointsMap, bPlayer.player_name, teamName) || { pts: 0, club: bCanon.club }
+      const bDetail = lookupPlayer(playerStatsDetailMap, bPlayer.player_name, teamName) || { minutes: 0, club: bPData.club }
       const bPlayed = (bPData.pts || 0) > 0
         || bDetail.minutes > 0
         || (bDetail.goals || 0) > 0
@@ -914,8 +963,8 @@ export async function calculateAndSyncTeamScores(targetGw) {
       }
 
       const bCanon = resolveCanonical(bPlayer.player_name)
-      const bPData = lookupPlayerInMap(playerPointsMap, bPlayer.player_name, teamName) || { pts: 0, club: bCanon.club }
-      const bDetail = lookupPlayerInMap(playerStatsDetailMap, bPlayer.player_name, teamName) || { minutes: 0, club: bPData.club }
+      const bPData = lookupPlayer(playerPointsMap, bPlayer.player_name, teamName) || { pts: 0, club: bCanon.club }
+      const bDetail = lookupPlayer(playerStatsDetailMap, bPlayer.player_name, teamName) || { minutes: 0, club: bPData.club }
       // Same "actually played" check (trusts dashboard pts, with staging fallback)
       const bPlayed = (bPData.pts || 0) > 0
         || bDetail.minutes > 0
@@ -1001,8 +1050,9 @@ export async function calculateAndSyncTeamScores(targetGw) {
 
     for (const p of effectiveStartingXI) {
       const canon = resolveCanonical(p.player_name)
-      const pData = lookupPlayerInMap(playerPointsMap, p.player_name, teamName) || { pts: 0, club: canon.club }
-      const detail = lookupPlayerInMap(playerStatsDetailMap, p.player_name, teamName) || { minutes: 0, goals: 0, assists: 0, isCS: false, penMiss: 0, penSave: 0, yellow: 0, red: 0, ownGoals: 0, club: pData.club }
+      const pData = lookupPlayer(playerPointsMap, p.player_name, teamName) || { pts: 0, club: canon.club }
+      const matchedDetail = lookupPlayer(playerStatsDetailMap, p.player_name, teamName)
+      const detail = matchedDetail || { minutes: null, goals: 0, assists: 0, isCS: false, penMiss: 0, penSave: 0, yellow: 0, red: 0, ownGoals: 0, club: pData.club }
       const isEffectiveCap = p.player_name === effectiveCaptainName
       const multiplier = isEffectiveCap ? 2 : 1
 
@@ -1060,7 +1110,7 @@ export async function calculateAndSyncTeamScores(targetGw) {
         stadium_bonus: playerStadiumBonus,
         multiplier,
         final_pts: finalPts,
-        minutes: detail.minutes || (pData.pts > 0 ? 90 : 0),
+        minutes: matchedDetail ? detail.minutes : (pData.pts > 0 ? null : 0),
         // Raw event breakdown (H-12): carried through to Supabase so the
         // frontend can show per-player goals/assists/CS/cards detail.
         goals: Number(detail.goals || 0),
@@ -1087,8 +1137,9 @@ export async function calculateAndSyncTeamScores(targetGw) {
     // Remaining Unplayed Starters (subbed out) & Inactive Bench
     for (const p of [...replacedStarters, ...subbedOutStarters, ...activeBench]) {
       const canon = resolveCanonical(p.player_name)
-      const pData = lookupPlayerInMap(playerPointsMap, p.player_name, teamName) || { pts: 0, club: canon.club }
-      const detail = lookupPlayerInMap(playerStatsDetailMap, p.player_name, teamName) || { minutes: 0, goals: 0, assists: 0, isCS: false, penMiss: 0, penSave: 0, yellow: 0, red: 0, ownGoals: 0, club: pData.club }
+      const pData = lookupPlayer(playerPointsMap, p.player_name, teamName) || { pts: 0, club: canon.club }
+      const matchedDetail = lookupPlayer(playerStatsDetailMap, p.player_name, teamName)
+      const detail = matchedDetail || { minutes: 0, goals: 0, assists: 0, isCS: false, penMiss: 0, penSave: 0, yellow: 0, red: 0, ownGoals: 0, club: pData.club }
       
       const isSubbedOut = replacedStarters.includes(p) || subbedOutStarters.includes(p)
       scoredPlayers.push({
@@ -1098,7 +1149,7 @@ export async function calculateAndSyncTeamScores(targetGw) {
         stadium_bonus: 0,
         multiplier: 0,
         final_pts: 0,
-        minutes: detail.minutes || 0,
+        minutes: matchedDetail ? detail.minutes : (pData.pts > 0 ? null : 0),
         // Raw event breakdown (H-12) — same fields as effective starters so
         // bench/subbed rows carry the detail too.
         goals: Number(detail.goals || 0),
@@ -1162,7 +1213,7 @@ export async function calculateAndSyncTeamScores(targetGw) {
       range: 'Lineup_Fingerprints!A2:D20',
     })
     for (const r of (fpRes.data.values || [])) {
-      const key = `${String(r[0] || '').trim()}_${String(r[1] || '').trim()}`
+      const key = `${String(r[0] || '').trim()}_${String(r[1] || '').trim().toLowerCase()}`
       lineupFingerprints.set(key, { fingerprint: String(r[2] || '').trim(), publishedAt: String(r[3] || '').trim() })
     }
   } catch (e) {}
@@ -1340,7 +1391,7 @@ export async function calculateAndSyncTeamScores(targetGw) {
   // D49: Check for lineup changes since last publish
   const lineupChangedTeams = []
   for (const teamData of rankedTeams) {
-    const key = `${teamData.team_name}`
+    const key = `${targetGw}_${String(teamData.team_name || '').trim().toLowerCase()}`
     const stored = lineupFingerprints.get(key)
     const current = currentFingerprints.get(teamData.team_name)
     if (stored && stored.fingerprint && stored.fingerprint !== current) {
@@ -1354,11 +1405,8 @@ export async function calculateAndSyncTeamScores(targetGw) {
     console.warn('[D49] Restore original lineup or manually review scores in Comparison_Dashboard.')
   }
 
-  // D49: Only write Standings for teams whose lineup hasn't changed
-  const safeStandingsRows = standingsRows.filter((r) => {
-    const teamName = r[1]
-    return !lineupChangedTeams.includes(teamName)
-  })
+  // D49: Preserve previous Standings rows in-place for affected teams (no row dropping or shifting)
+  const safeStandingsRows = applyLineupChangeStandingsGuard(standingsRows, backupRows, lineupChangedTeams)
 
   if (safeStandingsRows.length > 0) {
     batchData.push({
@@ -1373,7 +1421,7 @@ export async function calculateAndSyncTeamScores(targetGw) {
     fpUpdateData.push([targetGw, tName, fp, new Date().toISOString()])
   }
   fpUpdateData.sort((a, b) => a[1].localeCompare(b[1]))
-  const fpAllValues = [['gameweek', 'team_name', 'fingerprint', 'published_at'], ...fpUpdateData]
+  const fpAllValues = escapeSheetRows([['gameweek', 'team_name', 'fingerprint', 'published_at'], ...fpUpdateData])
   await sheets.spreadsheets.values.update({
     spreadsheetId,
     range: "'Lineup_Fingerprints'!A1",
@@ -1388,11 +1436,15 @@ export async function calculateAndSyncTeamScores(targetGw) {
 
   // Execute ALL sheet updates in 1 single atomic batch call!
   console.log(`Writing all ${batchData.length} ranges in 1 atomic batch update...`)
+  const safeBatchData = batchData.map((item) => ({
+    ...item,
+    values: escapeSheetRows(item.values),
+  }))
   await sheets.spreadsheets.values.batchUpdate({
     spreadsheetId,
     requestBody: {
       valueInputOption: 'USER_ENTERED',
-      data: batchData,
+      data: safeBatchData,
     },
   })
 

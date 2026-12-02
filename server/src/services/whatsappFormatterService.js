@@ -1,16 +1,16 @@
 import 'dotenv/config'
 import { google } from 'googleapis'
 import { getGoogleAuth } from '../lib/auth.js'
+import { getSpreadsheetId, validateTabName } from '../lib/sheetUtils.js'
 import { getGwColumnRange, TEAM_STADIUM_MAP } from './scoringEngine.js'
 import { resolveExactTabName, REAL_16_TABS } from './sheetsService.js'
-
-const spreadsheetId = process.env.GOOGLE_SHEET_ID || '1smqnbGD0chXTYLRepUrmiQePc5zuMdQu4AFaASZZRcU'
 
 /**
  * Formats a single team's weekly points into a WhatsApp-ready text with custom emojis.
  * Reads 100% directly from Google Sheets (Team tab + Lineup_Rosters for submitted roles).
  */
 export async function formatTeamWhatsAppPoints(teamName, targetGw = 1) {
+  const spreadsheetId = getSpreadsheetId()
   const auth = getGoogleAuth()
   const sheets = google.sheets({ version: 'v4', auth })
 
@@ -18,9 +18,10 @@ export async function formatTeamWhatsAppPoints(teamName, targetGw = 1) {
   if (!resolvedTab) {
     throw new Error(`Team tab '${teamName}' not found in official 16 franchises.`)
   }
+  const safeTab = validateTabName(resolvedTab)
 
   // 1. Fetch scored snapshot from the Team tab
-  const range = `${resolvedTab}!${getGwColumnRange(targetGw)}`
+  const range = `'${safeTab}'!${getGwColumnRange(targetGw)}`
   const res = await sheets.spreadsheets.values.get({ spreadsheetId, range })
   const rows = res.data.values || []
 
@@ -214,6 +215,7 @@ export async function formatTeamWhatsAppPoints(teamName, targetGw = 1) {
  * Formats the single Gameweek standings table for WhatsApp.
  */
 export async function formatGwStandingsWhatsApp(targetGw = 1) {
+  const spreadsheetId = getSpreadsheetId()
   const auth = getGoogleAuth()
   const sheets = google.sheets({ version: 'v4', auth })
 
@@ -252,6 +254,7 @@ export async function formatGwStandingsWhatsApp(targetGw = 1) {
  * Formats the cumulative overall season standings table for WhatsApp.
  */
 export async function formatSeasonStandingsWhatsApp(targetGw = 1) {
+  const spreadsheetId = getSpreadsheetId()
   const auth = getGoogleAuth()
   const sheets = google.sheets({ version: 'v4', auth })
 

@@ -7,6 +7,7 @@ import { getActiveGameweek } from './sheetsService.js'
 import { MASTER_TOP5_CLUBS } from './fixtureService.js'
 import { calculatePlayerPoints } from './sofaScoreSyncService.js'
 import { calculateApiFootballFantasyPoints } from './apiFootballSyncService.js'
+import { escapeSheetRows } from '../lib/sheetUtils.js'
 
 const spreadsheetId = process.env.GOOGLE_SHEET_ID
 
@@ -27,12 +28,14 @@ export async function syncComparisonDashboard(targetGw) {
 
   // 0. Read existing Comparison_Dashboard to track prior state & preserve true Admin Manual Approvals (Column H)
   const existingDashboardMap = new Map()
+  let existingDashRowCount = 0
   try {
     const existingDashRes = await sheets.spreadsheets.values.get({
       spreadsheetId,
       range: 'Comparison_Dashboard!A2:J',
     })
     const existingRows = existingDashRes.data.values || []
+    existingDashRowCount = existingRows.length + 1
     existingRows.forEach((r) => {
       const tName = String(r[0] || '').trim()
       const pName = String(r[1] || '').trim()
@@ -564,17 +567,17 @@ export async function syncComparisonDashboard(targetGw) {
     'sofascore_pts', 'api_football_pts', 'status', 'final_approved_pts', 'sync_status', 'last_updated_gw'
   ]
 
-  await sheets.spreadsheets.values.clear({
-    spreadsheetId,
-    range: 'Comparison_Dashboard!A:J',
-  })
+  const dashValuesToWrite = escapeSheetRows([header, ...dashboardRows])
+  while (dashValuesToWrite.length < existingDashRowCount) {
+    dashValuesToWrite.push(['', '', '', '', '', '', '', '', '', ''])
+  }
 
   await sheets.spreadsheets.values.update({
     spreadsheetId,
     range: 'Comparison_Dashboard!A1',
     valueInputOption: 'USER_ENTERED',
     requestBody: {
-      values: [header, ...dashboardRows],
+      values: dashValuesToWrite,
     },
   })
 

@@ -72,10 +72,10 @@ async function startPolling() {
             if (reply) {
               if (reply.isBatch && reply.messages) {
                 if (reply.summaryText) {
-                  await sendMessage(reply.chatId, reply.summaryText, { parse_mode: 'Markdown' })
+                  await sendMessage(reply.chatId, reply.summaryText, { parse_mode: 'HTML' })
                 }
                 for (const msg of reply.messages) {
-                  await sendMessage(reply.chatId, msg, { parse_mode: 'Markdown' })
+                  await sendMessage(reply.chatId, msg)
                   await new Promise(r => setTimeout(r, 300)) // Throttle to prevent Telegram rate limit
                 }
               } else if (reply.text) {
@@ -99,10 +99,10 @@ async function startPolling() {
             const currentGw = await getCurrentActiveGw()
             await sendMessage(
               chatId,
-              `👋 *Welcome Admin to SLS Fantasy Lineup Bot!*\n\n` +
-              `• Forward any WhatsApp lineup message to parse & save to Google Sheets.\n` +
-              `• Tap *📋 Export WhatsApp Points* to get weekly WhatsApp points cards.`,
-              { parse_mode: 'Markdown', ...getAdminKeyboard(currentGw) }
+              `👋 <b>Welcome Admin to Fantasy Fortress Admin Bot!</b>\n\n` +
+              `• Forward any WhatsApp lineup message to parse &amp; save to Google Sheets.\n` +
+              `• Tap <b>📋 Export WhatsApp Points</b> to get weekly WhatsApp points cards.`,
+              { parse_mode: 'HTML', ...getAdminKeyboard(currentGw) }
             )
             continue
           }
@@ -112,10 +112,10 @@ async function startPolling() {
           if (reply) {
             if (reply.isBatch && reply.messages) {
               if (reply.summaryText) {
-                await sendMessage(reply.chatId, reply.summaryText, { parse_mode: 'Markdown' })
+                await sendMessage(reply.chatId, reply.summaryText, { parse_mode: 'HTML' })
               }
               for (const msg of reply.messages) {
-                await sendMessage(reply.chatId, msg, { parse_mode: 'Markdown' })
+                await sendMessage(reply.chatId, msg)
                 await new Promise(r => setTimeout(r, 300)) // Throttle
               }
             } else if (reply.text) {

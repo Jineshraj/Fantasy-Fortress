@@ -179,15 +179,19 @@ export async function extractLineupWithAI(rawText) {
     for (const model of models) {
       try {
         console.log(`[AI Extractor] Parsing with Groq AI (${model})...`)
-        const response = await groq.chat.completions.create({
-          model,
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user', content: rawText },
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0.1,
-        })
+        const response = await groq.chat.completions.create(
+          {
+            model,
+            messages: [
+              { role: 'system', content: SYSTEM_PROMPT },
+              { role: 'user', content: rawText },
+            ],
+            response_format: { type: 'json_object' },
+            temperature: 0.1,
+            max_tokens: 1500,
+          },
+          { signal: AbortSignal.timeout(20000) }
+        )
 
         let content = response.choices[0]?.message?.content || ''
         content = content.replace(/^```json\s*/i, '').replace(/^```\s*/, '').replace(/```$/, '').trim()
@@ -214,9 +218,12 @@ export async function extractLineupWithAI(rawText) {
       const genAI = new GoogleGenerativeAI(geminiApiKey)
       const model = genAI.getGenerativeModel({
         model: 'gemini-2.0-flash',
-        generationConfig: { responseMimeType: 'application/json' },
+        generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 1500 },
       })
-      const result = await model.generateContent(`${SYSTEM_PROMPT}\n\nUser Message:\n${rawText}`)
+      const result = await model.generateContent(
+        `${SYSTEM_PROMPT}\n\nUser Message:\n${rawText}`,
+        { timeout: 20000 }
+      )
       let responseText = result.response.text() || ''
       responseText = responseText.replace(/^```json\s*/i, '').replace(/^```\s*/, '').replace(/```$/, '').trim()
       if (responseText) {

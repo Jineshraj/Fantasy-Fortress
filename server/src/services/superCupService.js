@@ -13,6 +13,7 @@ import 'dotenv/config'
 import { google } from 'googleapis'
 import { getGoogleAuth } from '../lib/auth.js'
 import { normalizeName } from './rosterValidator.js'
+import { getSpreadsheetId, escapeSheetRows } from '../lib/sheetUtils.js'
 
 let _sheets = null
 function getSheets() {
@@ -22,7 +23,7 @@ function getSheets() {
   }
   return _sheets
 }
-const getSsId = () => process.env.GOOGLE_SHEET_ID
+const getSsId = () => getSpreadsheetId()
 
 // ────────────────────────────────────────────────────────────────────
 // 1. Reuse from h2hScoringService
@@ -167,7 +168,7 @@ async function propagateWinners(stages, matchIdToRow) {
   if (updates.length > 0) {
     const data = updates.map((u) => ({
       range: `Super_Cup!C${u.sheetRow}:D${u.sheetRow}`,
-      values: [[u.home, u.away]],
+      values: escapeSheetRows([[u.home, u.away]]),
     }))
     await getSheets().spreadsheets.values.batchUpdate({
       spreadsheetId: getSsId(),
@@ -381,7 +382,7 @@ export async function syncSuperCupForGw(targetGw, { dryRun = false } = {}) {
     results.push({ matchId: m.matchId, homeTeam: m.homeTeam, awayTeam: m.awayTeam, scoreA, scoreB, winner, status })
     if (!dryRun) {
       // Write scores in cols E (home score) and F (away score); winner in col G
-      updates.push({ range: `Super_Cup!E${m.sheetRow}:G${m.sheetRow}`, values: [[String(scoreA), String(scoreB), winner]] })
+      updates.push({ range: `Super_Cup!E${m.sheetRow}:G${m.sheetRow}`, values: escapeSheetRows([[String(scoreA), String(scoreB), winner]]) })
       // Also update the match's cached winner for downstream propagation
       m.winner = winner
     }

@@ -1,11 +1,13 @@
 import 'dotenv/config'
 import { google } from 'googleapis'
 import { getGoogleAuth } from '../lib/auth.js'
-import { supabase, isSupabaseConfigured } from '../lib/supabase.js'
+import { supabase, assertSupabaseServiceRole } from '../lib/supabase.js'
 import { TEAM_STADIUM_MAP } from './scoringEngine.js'
 import { normalizeName } from './rosterValidator.js'
+import { getSpreadsheetId } from '../lib/sheetUtils.js'
 
 async function upsertInChunks(table, rows, onConflict, chunkSize = 50) {
+  let ok = true
   for (let i = 0; i < rows.length; i += chunkSize) {
     const chunk = rows.slice(i, i + chunkSize)
     let attempts = 3
@@ -28,9 +30,11 @@ async function upsertInChunks(table, rows, onConflict, chunkSize = 50) {
       }
     }
     if (lastErr) {
-      console.warn(`[Supabase] ${table} Upsert Warning (chunk ${Math.floor(i / chunkSize) + 1}):`, lastErr.message || lastErr)
+      ok = false
+      console.warn(`[Supabase] ${table} Upsert Error (chunk ${Math.floor(i / chunkSize) + 1}):`, lastErr.message || lastErr)
     }
   }
+  return ok
 }
 
 /**
@@ -42,14 +46,16 @@ export async function syncAllToSupabase(targetGw, teamResults = null) {
   if (targetGw === undefined || targetGw === null) {
     throw new Error('[Supabase Sync] ERROR: targetGw is required. Pass explicit GW or use getActiveGameweek().')
   }
-  if (!isSupabaseConfigured() || !supabase) {
-    console.log('[Supabase Sync] Skipped: SUPABASE_URL or API keys are not set in .env.')
-    return { success: false, reason: 'unconfigured' }
+  // M-04 / L-05: Refuse to run without service role key (no silent anon-key fallback)
+  assertSupabaseServiceRole()
+  if (!supabase) {
+    throw new Error('[Supabase Sync] Supabase client could not be initialized.')
   }
 
-  const spreadsheetId = process.env.GOOGLE_SHEET_ID
+  const spreadsheetId = getSpreadsheetId()
   const auth = getGoogleAuth()
   const sheets = google.sheets({ version: 'v4', auth })
+  const failedTables = new Set()
 
   console.log('\n===========================================================')
   console.log(`🗄️ SYNCING COMPLETE LEAGUE DATA TO SUPABASE POSTGRESQL (GW${targetGw})`)
@@ -64,8 +70,10 @@ export async function syncAllToSupabase(targetGw, teamResults = null) {
       home_club: info.homeClub,
     }))
     const { error: teamErr } = await supabase.from('teams').upsert(teamRows, { onConflict: 'name' })
-    if (teamErr) console.warn('[Supabase] Teams Upsert Warning:', teamErr.message)
-    else console.log(`✅ Synced ${teamRows.length} Teams.`)
+    if (teamErr) {
+      failedTables.add('teams')
+      console.warn('[Supabase] Teams Upsert Error:', teamErr.message)
+    } else console.log(`✅ Synced ${teamRows.length} Teams.`)
 
     // 2. Sync Master Players Registry (players table)
     console.log('[2/7] Syncing Master Players Registry...')
@@ -150,18 +158,23 @@ export async function syncAllToSupabase(targetGw, teamResults = null) {
           for (let i = 0; i < toInsert.length; i += 500) {
             const batch = toInsert.slice(i, i + 500)
             const { error: insErr } = await supabase.from('players').insert(batch)
-            if (insErr) console.warn('[Supabase] Players Insert Warning:', insErr.message)
+            if (insErr) {
+              failedTables.add('players')
+              console.warn('[Supabase] Players Insert Error:', insErr.message)
+            }
           }
         }
 
         if (toUpdate.length > 0) {
-          await upsertInChunks('players', toUpdate, 'id', 100)
+          const ok = await upsertInChunks('players', toUpdate, 'id', 100)
+          if (!ok) failedTables.add('players')
         }
 
         console.log(`✅ Synced ${playerRows.length} Master Players (${toInsert.length} new, ${toUpdate.length} updated).`)
       }
     } catch (e) {
-      console.warn('[Supabase] Players Tab Sync Notice:', e.message)
+      failedTables.add('players')
+      console.warn('[Supabase] Players Tab Sync Error:', e.message)
     }
 
     // 3. Sync Standings Tab (standings table)
@@ -195,8 +208,10 @@ export async function syncAllToSupabase(targetGw, teamResults = null) {
 
     if (standingsUpserts.length > 0) {
       const { error: stErr } = await supabase.from('standings').upsert(standingsUpserts, { onConflict: 'team_name' })
-      if (stErr) console.warn('[Supabase] Standings Upsert Warning:', stErr.message)
-      else console.log(`✅ Synced ${standingsUpserts.length} Standings rows.`)
+      if (stErr) {
+        failedTables.add('standings')
+        console.warn('[Supabase] Standings Upsert Error:', stErr.message)
+      } else console.log(`✅ Synced ${standingsUpserts.length} Standings rows.`)
     }
 
     // 4. Sync Submitted Lineups (lineups table)
@@ -238,8 +253,9 @@ export async function syncAllToSupabase(targetGw, teamResults = null) {
     const dedupedLineupUpserts = Array.from(lineupMap.values())
 
     if (dedupedLineupUpserts.length > 0) {
-      await upsertInChunks('lineups', dedupedLineupUpserts, 'team_name,gameweek,player_name', 50)
-      console.log(`✅ Synced ${dedupedLineupUpserts.length} GW${targetGw} Lineups.`)
+      const ok = await upsertInChunks('lineups', dedupedLineupUpserts, 'team_name,gameweek,player_name', 50)
+      if (!ok) failedTables.add('lineups')
+      else console.log(`✅ Synced ${dedupedLineupUpserts.length} GW${targetGw} Lineups.`)
     }
 
     // 5. Sync Fixtures (fixtures table) — Exact Column Mapping (Fixes CRIT-09)
@@ -284,8 +300,9 @@ export async function syncAllToSupabase(targetGw, teamResults = null) {
     const dedupedFixtures = Array.from(fixMap.values())
 
     if (dedupedFixtures.length > 0) {
-      await upsertInChunks('fixtures', dedupedFixtures, 'gameweek,match_id,home_team,away_team', 50)
-      console.log(`✅ Synced ${dedupedFixtures.length} GW${targetGw} Fixtures.`)
+      const ok = await upsertInChunks('fixtures', dedupedFixtures, 'gameweek,match_id,home_team,away_team', 50)
+      if (!ok) failedTables.add('fixtures')
+      else console.log(`✅ Synced ${dedupedFixtures.length} GW${targetGw} Fixtures.`)
     }
 
     // 6. Sync Player Gameweek Points & Breakdown (player_gameweek_stats) (Fixes CRIT-08)
@@ -326,7 +343,7 @@ export async function syncAllToSupabase(targetGw, teamResults = null) {
             player_name: p.player_name,
             position: p.position || 'MID',
             role: p.role || 'STARTER',
-            minutes: Number(p.minutes !== undefined ? p.minutes : (p.played ? 90 : 0)),
+            minutes: p.minutes !== undefined && p.minutes !== null ? Number(p.minutes) : null,
             // Event breakdown (H-12): sourced from scoringEngine's scoredPlayers
             goals: Number(p.goals || 0),
             assists: Number(p.assists || 0),
@@ -376,8 +393,9 @@ export async function syncAllToSupabase(targetGw, teamResults = null) {
           pStatMap.set(key, item)
         }
         const dedupedPStats = Array.from(pStatMap.values())
-        await upsertInChunks('player_gameweek_stats', dedupedPStats, 'gameweek,team_name,player_name', 50)
-        console.log(`✅ Synced ${dedupedPStats.length} GW${targetGw} Player Stats.`)
+        const ok = await upsertInChunks('player_gameweek_stats', dedupedPStats, 'gameweek,team_name,player_name', 50)
+        if (!ok) failedTables.add('player_gameweek_stats')
+        else console.log(`✅ Synced ${dedupedPStats.length} GW${targetGw} Player Stats.`)
       }
 
       if (teamScoreRows.length > 0) {
@@ -387,11 +405,18 @@ export async function syncAllToSupabase(targetGw, teamResults = null) {
           tScoreMap.set(key, item)
         }
         const dedupedTScores = Array.from(tScoreMap.values())
-        await upsertInChunks('gameweek_team_scores', dedupedTScores, 'team_name,gameweek', 50)
-        console.log(`✅ Synced ${dedupedTScores.length} GW${targetGw} Team Weekly Scores.`)
+        const ok = await upsertInChunks('gameweek_team_scores', dedupedTScores, 'team_name,gameweek', 50)
+        if (!ok) failedTables.add('gameweek_team_scores')
+        else console.log(`✅ Synced ${dedupedTScores.length} GW${targetGw} Team Weekly Scores.`)
       }
     } else {
       console.log('[6/7] Player stats & team weekly scores will sync on next scoring run.')
+    }
+
+    if (failedTables.size > 0) {
+      const failedList = Array.from(failedTables)
+      console.error(`\n❌ [Supabase Sync] FAILED tables for GW${targetGw}: ${failedList.join(', ')}. Skipping D74 'SYNCED' update.`)
+      return { success: false, failedTables: failedList }
     }
 
     console.log('\n🎉 ALL 7 SUPABASE TABLES SYNCHRONIZED SUCCESSFULLY!')

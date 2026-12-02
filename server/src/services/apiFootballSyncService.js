@@ -6,8 +6,8 @@ import path from 'path'
 import { normalizeName, getSimilarityScore, cleanClubName, isSameClub, resolvePlayerPosition, resolvePlayerDetails } from './rosterValidator.js'
 import { calculatePlayerPoints } from './scoringRules.js'
 import { SIMILARITY_THRESHOLDS } from '../lib/constants.js'
+import { getSpreadsheetId, escapeSheetRows } from '../lib/sheetUtils.js'
 
-const spreadsheetId = process.env.GOOGLE_SHEET_ID || '1smqnbGD0chXTYLRepUrmiQePc5zuMdQu4AFaASZZRcU'
 const apiFootballKey = process.env.API_FOOTBALL_KEY
 const BASE_URL = 'https://v3.football.api-sports.io'
 
@@ -156,6 +156,7 @@ export async function syncApiFootballGameweekStats(gameweek = 2, dateList = [], 
     return
   }
 
+  const spreadsheetId = getSpreadsheetId()
   const auth = getGoogleAuth()
   const sheets = google.sheets({ version: 'v4', auth })
 
@@ -446,6 +447,7 @@ export async function syncApiFootballGameweekStats(gameweek = 2, dateList = [], 
           rawName: pName,
           clubName: teamName,
           livePos: pos,
+          minutes,
           playerPositionMap,
           playerClubMap,
           afIdToPosMap,
@@ -634,7 +636,7 @@ export async function syncApiFootballGameweekStats(gameweek = 2, dateList = [], 
       spreadsheetId,
       range: 'API_Football_Staging!A1',
       valueInputOption: 'USER_ENTERED',
-      requestBody: { values: finalStagingData },
+      requestBody: { values: escapeSheetRows(finalStagingData) },
     })
 
     // Post-write safety check

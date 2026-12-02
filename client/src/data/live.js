@@ -1015,7 +1015,7 @@ export async function fetchStatLeaders(gw, limit = 10) {
         short: shortName(name),
         pos: agg.position,
         club,
-        clubCode: club ? clubCodeOf(club) : '—',
+        clubCode: club ? broadcastCodeOf(club) : '—',
         points: agg.gw,
         season: agg.season,
         apiId: meta.apiId || null,

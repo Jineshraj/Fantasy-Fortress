@@ -23,7 +23,7 @@ function getGeminiModel() {
   const genAI = new GoogleGenerativeAI(apiKey)
   return genAI.getGenerativeModel({
     model: 'gemini-2.0-flash',
-    generationConfig: { responseMimeType: 'application/json' },
+    generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 1500 },
   })
 }
 
@@ -69,12 +69,16 @@ INSTRUCTIONS:
     for (const model of groqModels) {
       try {
         console.log(`[AI Matcher] Parsing with Groq (${model})...`)
-        const response = await groq.chat.completions.create({
-          model,
-          messages: [{ role: 'user', content: prompt }],
-          response_format: { type: 'json_object' },
-          temperature: 0.0,
-        })
+        const response = await groq.chat.completions.create(
+          {
+            model,
+            messages: [{ role: 'user', content: prompt }],
+            response_format: { type: 'json_object' },
+            temperature: 0.0,
+            max_tokens: 1500,
+          },
+          { signal: AbortSignal.timeout(20000) }
+        )
 
         let content = response.choices[0]?.message?.content || ''
         content = content.replace(/^```json\s*/i, '').replace(/^```\s*/, '').replace(/```$/, '').trim()
@@ -93,17 +97,17 @@ INSTRUCTIONS:
 
   // 2. Try Google Gemini (Fallback)
   try {
-    console.log('[AI Matcher] ⚡ Groq unavailable. Switching to Gemini 2.5 Flash fallback...')
+    console.log('[AI Matcher] ⚡ Groq unavailable. Switching to Gemini 2.0 Flash fallback...')
     const gemini = getGeminiModel()
     if (gemini) {
-      const result = await gemini.generateContent(prompt)
+      const result = await gemini.generateContent(prompt, { timeout: 20000 })
       let responseText = result.response.text() || ''
       responseText = responseText.replace(/^```json\s*/i, '').replace(/^```\s*/, '').replace(/```$/, '').trim()
       if (responseText) {
         return {
           ...JSON.parse(responseText),
           parserSource: 'AI',
-          modelUsed: 'Gemini 2.5 Flash',
+          modelUsed: 'Gemini 2.0 Flash',
         }
       }
     }
